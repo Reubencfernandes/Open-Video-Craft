@@ -67,6 +67,9 @@ describe("video tracks", () => {
     expect(place({ corner: "bottom-right", size: "medium" })).toMatchObject({ x: 81, width: 32 });
     expect(place({ border: true, entrance: "slide" })).toMatchObject({ border: true, entrance: "slide" });
     expect(() => applyEditorOperations(state, [{ type: "set_clip_placement", segmentId: "a", corner: "top-left" }])).toThrow(/on Video 1/);
+    // An agent can only put videos and pictures it knows on a video track.
+    expect(() => applyEditorOperations(state, [{ type: "move_clip_to_track", itemId: "imported:song", track: 2, start: 10, end: 12 }],
+      { videoItemIds: new Set(["imported:phone"]) })).toThrow(/not a video or picture/);
   });
 
   it("draws soft shapes and fits contained pictures", () => {

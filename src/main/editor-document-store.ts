@@ -120,7 +120,14 @@ export async function applyAgentEdit(input: {
       itemId: getScreenItemId((await readProjectFile(input.rootPath)).id)
     }
     : undefined;
-  const edit = applyEditorOperations(current.state, input.operations, { audibleRanges, pointer });
+  // New clips on a video track must be something the export can draw.
+  const videoItemIds = input.operations.some((operation) => operation.type === "move_clip_to_track" && operation.itemId)
+    ? new Set([
+      getScreenItemId((await readProjectFile(input.rootPath)).id),
+      ...current.imports.filter((item) => item.kind !== "audio").map((item) => item.id)
+    ])
+    : undefined;
+  const edit = applyEditorOperations(current.state, input.operations, { audibleRanges, pointer, videoItemIds });
   const editId = randomUUID();
   const document = await saveEditorDocument({
     rootPath: input.rootPath,

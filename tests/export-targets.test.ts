@@ -39,6 +39,24 @@ describe("export targets", () => {
     expect(await targets.resolve(path.join(root, "picked.gif"), "gif")).toBe(path.join(root, "picked (2).gif"));
   });
 
+  it("writes the other shapes next to a picked file without replacing anything", async () => {
+    const targets = new ExportTargets(() => defaultDirectory);
+    targets.rememberChosen(path.join(root, "demo.mp4"));
+    expect(await targets.resolve(path.join(root, "demo-vertical.mp4"), "mp4")).toBe(path.join(root, "demo-vertical.mp4"));
+    await fs.writeFile(path.join(root, "demo-wide.mp4"), "old");
+    expect(await targets.resolve(path.join(root, "demo-wide.mp4"), "mp4")).toBe(path.join(root, "demo-wide (2).mp4"));
+    await expect(targets.resolve(path.join(root, "demo-other.mp4"), "mp4")).rejects.toThrow("Pick where to save");
+  });
+
+  it("skips a name whose subtitle files are left from another export", async () => {
+    const targets = new ExportTargets(() => defaultDirectory);
+    await fs.mkdir(defaultDirectory, { recursive: true });
+    await fs.writeFile(path.join(defaultDirectory, "demo.mp4"), "x");
+    await fs.writeFile(path.join(defaultDirectory, "demo.fr.srt"), "x");
+    expect(await targets.resolve(path.join(defaultDirectory, "demo.mp3"), "mp3")).toBe(path.join(defaultDirectory, "demo (2).mp3"));
+    expect(await targets.resolve(path.join(defaultDirectory, "demo two.mp3"), "mp3")).toBe(path.join(defaultDirectory, "demo two.mp3"));
+  });
+
   it("only reveals files this session exported", () => {
     const targets = new ExportTargets(() => defaultDirectory);
     targets.rememberFinished(path.join(root, "done.mp4"));

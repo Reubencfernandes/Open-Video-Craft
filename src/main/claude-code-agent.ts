@@ -516,7 +516,7 @@ export class ClaudeCodeAgentManager {
             state.finalText = plainOutput.trim();
           } else {
             state.isError = true;
-            state.errorMessage = driver.describeError(undefined, stderr.trim() || plainOutput.trim() || `${driver.label} exited with code ${code ?? "unknown"}.`);
+            state.errorMessage ??= driver.describeError(undefined, stderr.trim() || plainOutput.trim() || `${driver.label} exited with code ${code ?? "unknown"}.`);
           }
         }
         resolve(state);

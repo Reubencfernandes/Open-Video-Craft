@@ -24,6 +24,11 @@ export const canvasShapeSizes: Record<CanvasShape, string> = {
 };
 /** Added to the file name when a shape is exported beside the main one. */
 export const canvasShapeFileSuffix: Record<CanvasShape, string> = { wide: "", tall: "-vertical", square: "-square", portrait: "-portrait" };
+/** Beside a file the user picked, every other shape needs a suffix, 16:9 too. */
+export function getExtraShapeFileSuffix(shape: CanvasShape): string {
+  return canvasShapeFileSuffix[shape] || "-wide";
+}
+export const extraShapeFileSuffixes = (["wide", "tall", "square", "portrait"] as const).map(getExtraShapeFileSuffix);
 export const screenFramings: ScreenFraming[] = ["fit", "follow", "crop"];
 export const canvasCameras: CanvasCamera[] = ["bubble", "band", "hidden"];
 export const defaultFramingSmoothing = 0.6;

@@ -46,6 +46,7 @@ import type {
   BrandKitPart,
   EditorStateSnapshot,
   ClipTransition,
+  FramingPoint,
   LowerThird,
   Redaction,
   SpeedEffect,
@@ -69,6 +70,8 @@ export interface EditorOperationContext {
   audibleRanges?: TimeRange[];
   /** The recorded pointer data and the screen recording's item id (needed by zoom_on_clicks and a following crop). */
   pointer?: { recording: PointerRecording | null; itemId: string };
+  /** Items that may go on a video track: the screen recording and imported videos and pictures. */
+  videoItemIds?: ReadonlySet<string>;
 }
 
 /**
@@ -430,6 +433,9 @@ export function applyEditorOperations(
           const start = operation.start ?? source.start;
           draft = { ...source, start, end: operation.end ?? start + (source.end - source.start), sourceStart: operation.sourceStart ?? source.sourceStart };
         } else {
+          if (context.videoItemIds && !context.videoItemIds.has(operation.itemId!)) {
+            throw new Error(`"${operation.itemId}" is not a video or picture in this project; only those go on video tracks.`);
+          }
           const start = operation.start ?? 0;
           draft = {
             id: `${operation.itemId}:segment-${createRuntimeId()}`,
@@ -994,7 +1000,23 @@ function removeRanges(
     next.markers = (next.markers ?? []).map((marker) => ({ ...marker, time: mapRippleTime(marker.time, range) }));
     next.lowerThird = removeRangeFromLowerThird(next.lowerThird ?? null, range);
     next.redactions = removeRangeFromRedactions(next.redactions ?? [], range);
+    // Keyframes and framing points inside the cut go with it; later ones move up.
+    const keep = (time: number) => time <= range.start || time >= range.end;
+    next.keyframes = next.keyframes?.filter((key) => keep(key.time)).map((key) => ({ ...key, time: mapRippleTime(key.time, range) }));
+    next.canvas = mapCanvasPoints(next.canvas, (points) => points.filter((point) => keep(point.time))
+      .map((point) => ({ ...point, time: mapRippleTime(point.time, range) })));
   }
+}
+
+/** Applies a change to every shape's framing points. */
+function mapCanvasPoints(
+  canvas: EditorStateSnapshot["canvas"],
+  change: (points: FramingPoint[]) => FramingPoint[]
+): EditorStateSnapshot["canvas"] {
+  if (!canvas) return canvas;
+  const layouts = Object.fromEntries(Object.entries(canvas.layouts)
+    .map(([shape, layout]) => [shape, layout ? { ...layout, points: change(layout.points) } : layout])) as typeof canvas.layouts;
+  return { ...canvas, layouts };
 }
 
 function validateRedaction(redaction: Redaction, duration: number): void {
@@ -1142,6 +1164,8 @@ function insertRecording(
     ...grow(redaction),
     track: redaction.track?.map((key) => key.time >= at ? { ...key, time: key.time + length } : key) ?? null
   }));
+  next.keyframes = next.keyframes?.map((key) => key.time >= at ? { ...key, time: key.time + length } : key);
+  next.canvas = mapCanvasPoints(next.canvas, (points) => points.map((point) => point.time >= at ? { ...point, time: point.time + length } : point));
   next.transitions = sanitizeClipTransitions(next.timelineSegments, next.transitions ?? []);
 }
 

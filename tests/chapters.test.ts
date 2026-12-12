@@ -94,6 +94,19 @@ describe("marker operations", () => {
     const result = applyEditorOperations(state, [{ type: "remove_ranges", ranges: [{ start: 10, end: 20 }], ripple: true }]);
     expect(result.state.markers?.map((item) => item.time)).toEqual([5, 10, 20]);
   });
+
+  it("moves keyframes and framing points with ripple cuts", () => {
+    const key = (time: number) => ({ target: "camera" as const, property: "x" as const, time, value: time, easing: "linear" as const });
+    const state: EditorStateSnapshot = {
+      ...base(),
+      keyframes: [key(5), key(15), key(30)],
+      canvas: { shape: "tall", layouts: { tall: { screen: "crop", x: 50, camera: "bubble", smoothing: 0.6, points: [{ time: 5, x: 20 }, { time: 15, x: 40 }, { time: 30, x: 60 }] } } }
+    };
+    const result = applyEditorOperations(state, [{ type: "remove_ranges", ranges: [{ start: 10, end: 20 }], ripple: true }]).state;
+    expect(result.keyframes?.map((item) => item.time)).toEqual([5, 20]);
+    expect(result.canvas?.layouts.tall?.points.map((point) => point.time)).toEqual([5, 20]);
+    expect(validateEditorStateSnapshot(result)).toBe(true);
+  });
 });
 
 describe("chapter export", () => {
