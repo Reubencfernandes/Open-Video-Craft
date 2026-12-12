@@ -565,13 +565,19 @@ export async function exportTimelineComposition(
     appendTransitionVideoFilters(filters, pieces, transitions, width, height, fps, layout?.screen.fit ?? "contain");
     const zoomEffects = clipZoomEffects(job.zoomEffects ?? [], job.trimStart, trimEnd);
     let timelineVideo = "vcat";
+    // The preview places hidden areas and clicks in percent of the screen's
+    // frame. A filled frame crops the picture to fit, so the frame is what
+    // the percentages measure, not the letterboxed picture.
+    const fillsFrame = layout?.screen.fit === "cover";
     if (job.redactions?.length) {
-      appendRedactionFilters(filters, timelineVideo, "vhidden", job.redactions.map((redaction) => placeRedaction(redaction, width, height)), height);
+      appendRedactionFilters(filters, timelineVideo, "vhidden", job.redactions.map((redaction) =>
+        placeRedaction(fillsFrame ? { ...redaction, pictureAspect: null } : redaction, width, height)), height);
       timelineVideo = "vhidden";
     }
     if (job.clicks?.items.length) {
       shapeDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "ovc-shapes-"));
-      timelineVideo = await appendClickFilters(filters, args, timelineVideo, job.clicks.style, job.clicks.items, width, height, fps, shapeDirectory, () => inputIndex++);
+      const clicks = fillsFrame ? job.clicks.items.map((click) => ({ ...click, pictureAspect: null })) : job.clicks.items;
+      timelineVideo = await appendClickFilters(filters, args, timelineVideo, job.clicks.style, clicks, width, height, fps, shapeDirectory, () => inputIndex++);
     }
     filters.push(`[${timelineVideo}]trim=start=${formatFfmpegNumber(job.trimStart)}:end=${formatFfmpegNumber(trimEnd)},setpts=PTS-STARTPTS[vtrim]`);
     let videoLabel = "vtrim";

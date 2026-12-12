@@ -164,6 +164,35 @@ describe("model engines", () => {
     expect(updates.at(-1)).toBe("done");
   });
 
+  it("picks the model again for a new key or after a failed request", async () => {
+    let key = "sk-one";
+    let models = [{ id: "gpt-5.2" }];
+    const used: string[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/models")) return jsonResponse({ data: models });
+      const model = JSON.parse(String(init?.body)).model as string;
+      used.push(model);
+      if (!models.some((item) => item.id === model)) return jsonResponse({ error: { message: "model_not_found" } }, 404);
+      return jsonResponse({ choices: [{ message: { content: "Done." } }] });
+    });
+    const manager = new ModelAgentManager({
+      provider: "openai",
+      userDataPath: "C:\\nowhere",
+      getApiKey: async () => key,
+      onUpdate: () => undefined,
+      requestEditorFlush: () => undefined,
+      fetchImpl: fetchImpl as unknown as typeof fetch
+    });
+    await manager.send({ projectId: "p1", message: "Hi" });
+    key = "sk-two";
+    models = [{ id: "gpt-4.1" }];
+    await manager.send({ projectId: "p1", message: "Hi again" });
+    models = [{ id: "gpt-5" }];
+    await expect(manager.send({ projectId: "p1", message: "And again" })).rejects.toThrow();
+    await manager.send({ projectId: "p1", message: "Once more" });
+    expect(used).toEqual(["gpt-5.2", "gpt-4.1", "gpt-4.1", "gpt-5"]);
+  });
+
   it("refuses GPT without a saved key", async () => {
     const manager = new ModelAgentManager({
       provider: "openai",

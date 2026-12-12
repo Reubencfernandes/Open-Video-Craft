@@ -7,6 +7,7 @@
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { extraShapeFileSuffixes } from "../shared/editor-domain/canvas";
 import type { ExportSaveTarget, ExportVideoFormat } from "../shared/types";
 
 /** A file name stem safe on every platform, trimmed to 80 characters. */
@@ -35,14 +36,25 @@ export function isSafeExportStem(stem: string): boolean {
     !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem);
 }
 
-/** `name.mp4`, or `name (2).mp4` and so on when that file is already there. */
+/**
+ * `name.mp4`, or `name (2).mp4` and so on when that file is already there.
+ * A name whose subtitle files (`name.srt`, `name.fr.srt`) are left from an
+ * earlier export counts as taken too, since subtitles never overwrite.
+ */
 export async function uniqueExportPath(filePath: string): Promise<string> {
-  if (!await pathExists(filePath)) return filePath;
   const extension = path.extname(filePath);
   const stem = filePath.slice(0, filePath.length - extension.length);
+  const siblings = await listFiles(path.dirname(filePath));
+  const isTaken = async (candidateStem: string) => {
+    if (await pathExists(`${candidateStem}${extension}`)) return true;
+    const base = path.basename(candidateStem).toLowerCase();
+    return siblings.some((name) => name.startsWith(`${base}.`) && name.endsWith(".srt") &&
+      /^[\w-]*$/.test(name.slice(base.length + 1, -4)));
+  };
+  if (!await isTaken(stem)) return filePath;
   for (let index = 2; index < 1000; index += 1) {
-    const candidate = `${stem} (${index})${extension}`;
-    if (!await pathExists(candidate)) return candidate;
+    const candidate = `${stem} (${index})`;
+    if (!await isTaken(candidate)) return `${candidate}${extension}`;
   }
   throw new Error("Too many exports share this name. Pick another name.");
 }
@@ -91,6 +103,12 @@ export class ExportTargets {
     if (chosenExtension !== undefined) {
       return chosenExtension === extension.toLowerCase() ? normalized : uniqueExportPath(normalized);
     }
+    // The other shapes of one export sit next to the picked file, named
+    // `<picked>-vertical` and so on; they never replace an existing file.
+    const shapeSuffix = extraShapeFileSuffixes.find((suffix) => stem.toLowerCase().endsWith(suffix));
+    if (shapeSuffix && this.chosen.has(this.key(directory, stem.slice(0, -shapeSuffix.length)))) {
+      return uniqueExportPath(normalized);
+    }
     if (this.samePath(directory, this.getDefaultDirectory()) && isSafeExportStem(stem)) {
       await fs.mkdir(directory, { recursive: true });
       return uniqueExportPath(normalized);
@@ -118,6 +136,14 @@ export class ExportTargets {
   private normalizeKey(value: string): string {
     const normalized = path.normalize(value).replace(/[\\/]+$/, "");
     return this.platform === "win32" || this.platform === "darwin" ? normalized.toLowerCase() : normalized;
+  }
+}
+
+async function listFiles(directory: string): Promise<string[]> {
+  try {
+    return (await fs.readdir(directory)).map((name) => name.toLowerCase());
+  } catch {
+    return [];
   }
 }
 

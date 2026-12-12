@@ -54,7 +54,8 @@ export const openAiTools = editorToolDeclarations.map((tool) => ({
 export class ModelAgentManager {
   private readonly sessions = new Map<string, ModelSession>();
   private readonly tools: EditorToolRunner;
-  private resolvedModel: string | null = null;
+  /** The model picked for one API key; cleared when a request fails. */
+  private resolvedModel: { apiKey: string | null; model: string } | null = null;
 
   constructor(
     private readonly input: {
@@ -209,6 +210,8 @@ export class ModelAgentManager {
       })
     });
     if (!response.ok) {
+      // The key may have lost the model, or the local model was removed.
+      this.resolvedModel = null;
       throw new Error(await describeHttpError(this.input.provider, response));
     }
     const body = (await response.json()) as {
@@ -224,11 +227,12 @@ export class ModelAgentManager {
   }
 
   private async resolveModel(apiKey: string | null, signal: AbortSignal): Promise<string> {
-    if (this.resolvedModel) return this.resolvedModel;
-    this.resolvedModel = this.input.provider === "openai"
+    if (this.resolvedModel && this.resolvedModel.apiKey === apiKey) return this.resolvedModel.model;
+    const model = this.input.provider === "openai"
       ? await pickOpenAiModel(this.fetch, apiKey ?? "", signal)
       : await pickOllamaModel(this.fetch, signal);
-    return this.resolvedModel;
+    this.resolvedModel = { apiKey, model };
+    return model;
   }
 
   private get fetch(): typeof fetch {

@@ -10,7 +10,7 @@ import type {
   ExportSubtitleMode,
   ExportVideoFormat
 } from "../../shared/types";
-import { canvasShapeFileSuffix, canvasShapeLabels } from "../../shared/editor-domain/canvas";
+import { canvasShapeFileSuffix, canvasShapeLabels, getExtraShapeFileSuffix } from "../../shared/editor-domain/canvas";
 
 export type ExportRange = "all" | "selection";
 
@@ -182,7 +182,7 @@ export function toggleExportShape(settings: Pick<ExportSettings, "shape" | "also
  */
 export function shapeFileName(baseStem: string, settings: ExportSettings, shape: ExportShape, picked: boolean): string {
   const stem = picked
-    ? `${baseStem}${shape === settings.shape ? "" : canvasShapeFileSuffix[shape]}`
+    ? `${baseStem}${shape === settings.shape ? "" : getExtraShapeFileSuffix(shape)}`
     : exportFileStem(baseStem, { ...settings, shape }, false);
   return `${stem}.${settings.format}`;
 }

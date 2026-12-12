@@ -149,6 +149,14 @@ describe("an export with the layout and the camera", () => {
     await exportWith("side.mp4", { ...base(), layoutMode: "side-by-side", videoCornerStyle: "flat" });
     expect(isRed(await colourAt("side.mp4", 1, 250, 360))).toBe(true);
     expect(isGreen(await colourAt("side.mp4", 1, 900, 360))).toBe(true);
+    // A hidden area covers what it covers in the preview: the top-left quarter
+    // of the screen's frame (x 512–896, y 0–360), though the frame crops the picture.
+    await exportWith("side-hidden.mp4", {
+      ...base(), layoutMode: "side-by-side", videoCornerStyle: "flat",
+      redactions: [{ id: "h", label: "Key", start: 0, end: 4, x: 0, y: 0, width: 50, height: 50, style: "solid", strength: 50, follow: false }]
+    });
+    expect(Math.max(...await colourAt("side-hidden.mp4", 1, 600, 60))).toBeLessThan(40);
+    expect(isGreen(await colourAt("side-hidden.mp4", 1, 1100, 600))).toBe(true);
     await exportWith("camera.mp4", { ...base(), layoutMode: "camera-only", cameraShape: "square", cameraBorderStyle: "none" });
     expect(isRed(await colourAt("camera.mp4", 1, 640, 360))).toBe(true);
     expect(isRed(await colourAt("camera.mp4", 1, 5, 5))).toBe(true);
