@@ -34,8 +34,8 @@ describe("ChangelogDialog", () => {
       .join(" ");
 
     expect(latestRelease.version).toBe(packageJson.version);
-    expect(latestRelease.version).toBe("1.0.7");
-    expect(releaseText).toMatch(/Claude/);
+    expect(latestRelease.version).toBe("1.0.8");
+    expect(releaseText).toMatch(/camera/);
     expect(releaseText).toMatch(/in sync/i);
     expect(releaseText).not.toMatch(/start and end timecodes|timecode inputs?|editable timestamps?/i);
   });
