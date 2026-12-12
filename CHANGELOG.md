@@ -4,6 +4,55 @@ All notable changes to Open Video Craft are documented here.
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-12
+
+A redesigned editor with a set of new tools: exports that match the preview,
+vertical and square versions, cursor and click effects, keyframes, more video
+tracks, brand kits, privacy blur, transcript editing, and audio cleanup.
+
+### Added
+
+- Exports now look like the preview: the background, the screen in its rounded
+  frame, and the camera in its layout, shape, and border. Zooms enlarge the
+  framed screen the same way the preview does.
+- Vertical (9:16), square (1:1), and portrait (4:5) versions. The screen can
+  fit, follow the action, or be cropped by hand, and the camera shows as a
+  bubble or a band. Export several shapes at once.
+- A new export dialog with YouTube, Reels, Slack, and Email presets, GIF and
+  MP3 output, 4K, frame rate, and quality. Exports go to an Open Video Craft
+  folder in your Videos folder (Movies on a Mac).
+- Cursor tool: new recordings capture clicks and keyboard shortcuts (never plain
+  typing). Highlight clicks, show shortcuts as callouts, and zoom in on clicks.
+- Keyframes: animate the camera's position, size, and opacity, and text, with
+  smooth, overshoot, or hold easing and ready-made moves.
+- More video tracks: put clips and images on Video 2 and above, in a corner or
+  anywhere you drag them, with shape, border, and entrance options. Clips on
+  these tracks play without their own sound.
+- Clean up: remove pauses and filler words in one go, with undo.
+- Edit by transcript: cut or bring back words from the transcript.
+- Markers and chapters, written into the exported video.
+- Brand kit: a logo watermark, a lower third, colour, font, and intro and outro
+  clips, saved once and applied to any project.
+- Hide private info: blur or cover parts of the screen, with boxes that follow
+  what they hide.
+- Arrows, boxes, and numbered steps.
+- Clean up audio: voice noise reduction, even loudness, and music that ducks
+  under speech.
+- Colour and looks: ready-made looks, brightness, contrast, saturation,
+  temperature, vignette, Auto fix, and LUTs, with a before and after split.
+- Translated subtitles, burned in, as separate files, or as subtitle tracks.
+- The recorder has speaker notes that only you can see, and a camera
+  background blur or picture.
+- The AI panel can use Claude Code, Codex CLI, Gemini CLI, Gemini, GPT, or a
+  local model, and keeps previous chats.
+
+### Changed
+
+- A new look for the home screen, editor, and timeline. The Save button is gone
+  because edits save automatically.
+- Undo and redo now also cover keyframes, cursor effects, the canvas shape,
+  and track settings.
+
 ## [1.0.7] - 2026-11-24
 
 Claude Code can edit the open video from the AI panel, and trimming,
