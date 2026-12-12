@@ -159,10 +159,34 @@ jobs:
           # source checkouts consumed by its static GPL build. Preserve the
           # cache as a separate uncompressed tar because its members are
           # already xz-compressed source archives.
-          (
+          #
+          # Those recipes fetch from dozens of upstream servers, and one being
+          # down (svn.xvid.org timed out for over an hour while 1.0.8 was being
+          # released) would block the release. The same pinned build's sources
+          # were already published with v1.0.7, so reuse that checksummed set
+          # when the download fails. Update or drop this fallback whenever the
+          # BtbN revision above changes.
+          if ! (
             cd "$checkout_dir"
-            GITHUB_REPOSITORY=BtbN/FFmpeg-Builds ./download.sh
-          )
+            GITHUB_REPOSITORY=BtbN/FFmpeg-Builds timeout 25m ./download.sh
+          ); then
+            echo "::warning::Dependency sources could not be downloaded from upstream; using the identical set published with v1.0.7."
+            fallback_name="Open-Video-Craft-1.0.7-Windows-FFmpeg-Dependency-Sources.tar"
+            fallback_sha256="fc5c3db914f8a4be12970f7fc18edd8d3799c7ab362ee5bf87492f1c61eca737"
+            rm -rf "$checkout_dir/.cache/downloads"
+            mkdir -p "$checkout_dir/.cache"
+            curl --fail --location --retry 3 --retry-all-errors \
+              --output "$RUNNER_TEMP/$fallback_name" \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/v1.0.7/$fallback_name"
+            echo "$fallback_sha256  $RUNNER_TEMP/$fallback_name" | sha256sum --check
+            tar -xf "$RUNNER_TEMP/$fallback_name" -C "$checkout_dir/.cache" downloads DEPENDENCY_SOURCE_SHA256SUMS.txt
+            rm "$RUNNER_TEMP/$fallback_name"
+            (
+              cd "$checkout_dir/.cache"
+              sha256sum --check --quiet DEPENDENCY_SOURCE_SHA256SUMS.txt
+              rm DEPENDENCY_SOURCE_SHA256SUMS.txt
+            )
+          fi
           (
             cd "$checkout_dir/.cache"
             find downloads -type f -print0 \
