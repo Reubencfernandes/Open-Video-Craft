@@ -44,6 +44,8 @@ type UseSubtitleGenerationParams = {
   setSelectedSubtitleId: Dispatch<SetStateAction<string | null>>;
   setSubtitleLanguage: Dispatch<SetStateAction<string | null>>;
   setSubtitles: Dispatch<SetStateAction<SubtitleSegment[]>>;
+  /** New subtitles replace the old ones: their transcript and translations no longer fit. */
+  onNewSubtitles?: () => void;
 };
 
 type SpeechSource = SttTranscribeSource;
@@ -240,6 +242,7 @@ export function useSubtitleGeneration(params: UseSubtitleGenerationParams) {
       setSttActivityRanges([]);
       setSubtitleLanguage(language);
       setSubtitles(boundedSegments);
+      params.onNewSubtitles?.();
       setSelectedSubtitleId(boundedSegments[0].id);
     } else {
       setSttActivityRanges([]);

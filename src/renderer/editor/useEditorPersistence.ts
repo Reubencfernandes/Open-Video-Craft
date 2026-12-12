@@ -14,8 +14,12 @@ import {
   createEditorStateSnapshot,
   restoreEditorStateSnapshot
 } from "./editor-state-storage";
+import type { Redaction, ShapeOverlay } from "../../shared/editor-domain";
+import type { AudioCleanupState, ColorState, TranslationState } from "./types";
+import type { CanvasSettings, CursorSettings, Keyframe, Transcript, VideoTrackSettings } from "../../shared/editor-domain";
 import type {
   AudioLevelState,
+  BrandState,
   PendingMediaImport,
   PendingMusicGeneration,
   PreviewQuality,
@@ -38,6 +42,7 @@ import type {
   SubtitleSegment,
   SubtitleStyle,
   TextOverlay,
+  TimelineMarker,
   TimelineSegment,
   VideoCornerStyle,
   ZoomEffect
@@ -98,6 +103,18 @@ type UseEditorPersistenceParams = {
   setSubtitleStyle: Dispatch<SetStateAction<SubtitleStyle>>;
   setSubtitles: Dispatch<SetStateAction<SubtitleSegment[]>>;
   setTextOverlays: Dispatch<SetStateAction<TextOverlay[]>>;
+  setMarkers: Dispatch<SetStateAction<TimelineMarker[]>>;
+  setBrandState: Dispatch<SetStateAction<BrandState>>;
+  setRedactions: Dispatch<SetStateAction<Redaction[]>>;
+  setShapeOverlays: Dispatch<SetStateAction<ShapeOverlay[]>>;
+  setAudioCleanup: Dispatch<SetStateAction<AudioCleanupState>>;
+  setColorState: Dispatch<SetStateAction<ColorState>>;
+  setTranslationState: Dispatch<SetStateAction<TranslationState>>;
+  setTranscript: Dispatch<SetStateAction<Transcript | null>>;
+  setCursorSettings: Dispatch<SetStateAction<CursorSettings | null>>;
+  setCanvasSettings: Dispatch<SetStateAction<CanvasSettings | null>>;
+  setKeyframes: Dispatch<SetStateAction<Keyframe[]>>;
+  setVideoTracks: Dispatch<SetStateAction<VideoTrackSettings[]>>;
   setTimelineSegments: Dispatch<SetStateAction<TimelineSegment[]>>;
   setTimelineZoom: Dispatch<SetStateAction<number>>;
   setTrimRange: Dispatch<SetStateAction<TrimRange>>;
@@ -109,6 +126,18 @@ type UseEditorPersistenceParams = {
   subtitleLanguage: string | null;
   subtitles: SubtitleSegment[];
   textOverlays: TextOverlay[];
+  markers: TimelineMarker[];
+  brandState: BrandState;
+  redactions: Redaction[];
+  shapeOverlays: ShapeOverlay[];
+  audioCleanup: AudioCleanupState;
+  colorState: ColorState;
+  translationState: TranslationState;
+  transcript: Transcript | null;
+  cursorSettings: CursorSettings | null;
+  canvasSettings: CanvasSettings | null;
+  keyframes: Keyframe[];
+  videoTracks: VideoTrackSettings[];
   timelineSegments: TimelineSegment[];
   timelineZoom: number;
   trimRange: TrimRange;
@@ -143,6 +172,18 @@ type RestoreActionParams = {
   setSubtitleStyle: Dispatch<SetStateAction<SubtitleStyle>>;
   setSubtitles: Dispatch<SetStateAction<SubtitleSegment[]>>;
   setTextOverlays: Dispatch<SetStateAction<TextOverlay[]>>;
+  setMarkers: Dispatch<SetStateAction<TimelineMarker[]>>;
+  setBrandState: Dispatch<SetStateAction<BrandState>>;
+  setRedactions: Dispatch<SetStateAction<Redaction[]>>;
+  setShapeOverlays: Dispatch<SetStateAction<ShapeOverlay[]>>;
+  setAudioCleanup: Dispatch<SetStateAction<AudioCleanupState>>;
+  setColorState: Dispatch<SetStateAction<ColorState>>;
+  setTranslationState: Dispatch<SetStateAction<TranslationState>>;
+  setTranscript: Dispatch<SetStateAction<Transcript | null>>;
+  setCursorSettings: Dispatch<SetStateAction<CursorSettings | null>>;
+  setCanvasSettings: Dispatch<SetStateAction<CanvasSettings | null>>;
+  setKeyframes: Dispatch<SetStateAction<Keyframe[]>>;
+  setVideoTracks: Dispatch<SetStateAction<VideoTrackSettings[]>>;
   setTimelineSegments: Dispatch<SetStateAction<TimelineSegment[]>>;
   setTimelineZoom: Dispatch<SetStateAction<number>>;
   setTrimRange: Dispatch<SetStateAction<TrimRange>>;
@@ -249,6 +290,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     setSubtitleStyle,
     setSubtitles,
     setTextOverlays,
+    setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
     setTimelineSegments,
     setTimelineZoom,
     setTrimRange,
@@ -260,6 +302,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     subtitleLanguage,
     subtitles,
     textOverlays,
+    markers, brandState, redactions, shapeOverlays, audioCleanup, colorState, translationState, transcript, cursorSettings, canvasSettings, keyframes, videoTracks,
     timelineSegments,
     timelineZoom,
     trimRange,
@@ -267,6 +310,8 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     zoomEffects
   } = params;
   const [isReady, setIsReady] = useState(!projectId);
+  // True when the project has never been edited, so new-project defaults apply.
+  const [isNewProject, setIsNewProject] = useState(false);
   const [saving, setSaving] = useState(false);
   const [revision, setRevision] = useState(0);
   const [lastAgentEdit, setLastAgentEdit] = useState<EditorProjectStateView["lastMutation"] | null>(null);
@@ -306,6 +351,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     }
 
     setIsReady(false);
+    setIsNewProject(false);
     void (async () => {
       try {
         const loadedProject = await window.openVideoCraft.projects.get(projectId);
@@ -348,6 +394,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
             setSubtitleStyle,
             setSubtitles,
             setTextOverlays,
+            setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
             setTimelineSegments,
             setTimelineZoom,
             setTrimRange,
@@ -361,6 +408,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
           // Preserve edits made by pre-1.0.10 builds once, then save them into
           // the project folder the next time the user presses Save.
           const legacyState = localStorage.getItem(`ovc-editor-state:${projectId}`);
+          setIsNewProject(!legacyState);
           if (legacyState) {
             restoreEditorStateSnapshot(legacyState, createRestoreActions({
               knownTimelineItemIdsRef,
@@ -389,6 +437,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
               setSubtitleStyle,
               setSubtitles,
               setTextOverlays,
+              setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
               setTimelineSegments,
               setTimelineZoom,
               setTrimRange,
@@ -442,6 +491,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     setSubtitleStyle,
     setSubtitles,
     setTextOverlays,
+    setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
     setTimelineSegments,
     setTimelineZoom,
     setTrimRange,
@@ -481,6 +531,24 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
         subtitleStyle,
         subtitles,
         textOverlays,
+        markers,
+        watermark: brandState.watermark,
+        lowerThird: brandState.lowerThird,
+        brandParts: brandState.brandParts,
+        pendingBrandKit: brandState.pendingBrandKit,
+        redactions,
+        shapeOverlays,
+        ...(audioCleanup.voice ? { voiceCleanup: audioCleanup.voice } : {}),
+        ...(audioCleanup.ducking ? { musicDucking: audioCleanup.ducking } : {}),
+        ...(colorState.color ? { color: colorState.color } : {}),
+        ...(colorState.luts.length > 0 ? { colorLuts: colorState.luts } : {}),
+        ...(translationState.translations.length > 0 ? { subtitleTranslations: translationState.translations } : {}),
+        ...(translationState.shown ? { subtitleShownLanguage: translationState.shown } : {}),
+        ...(transcript ? { transcript } : {}),
+        ...(cursorSettings ? { cursor: cursorSettings } : {}),
+        ...(canvasSettings ? { canvas: canvasSettings } : {}),
+        ...(keyframes.length > 0 ? { keyframes } : {}),
+        ...(videoTracks.length > 0 ? { videoTracks } : {}),
         timelineSegments,
         timelineZoom,
         trimRange,
@@ -513,6 +581,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
       subtitleStyle,
       subtitles,
       textOverlays,
+      markers, brandState, redactions, shapeOverlays, audioCleanup, colorState, translationState, transcript, cursorSettings, canvasSettings, keyframes, videoTracks,
       timelineSegments,
       timelineZoom,
       trimRange,
@@ -663,7 +732,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
         setCameraShape, setCameraSize, setCustomBackgroundImportId, setImportedMedia, setLayoutMode,
         setMasterVolume, setPendingMediaImport, setPendingMusicGeneration, setPreviewQuality,
         setPreviewZoom, setScreenAspectRatio, setScreenPosition, setSpeedEffects, setTransitions,
-        setSubtitleLanguage, setSubtitleStyle, setSubtitles, setTextOverlays, setTimelineSegments,
+        setSubtitleLanguage, setSubtitleStyle, setSubtitles, setTextOverlays, setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks, setTimelineSegments,
         setTimelineZoom, setTrimRange,
         setVideoCornerStyle, setZoomEffects
       });
@@ -689,6 +758,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     setScreenAspectRatio, setScreenPosition, setSpeedEffects, setTransitions, setSubtitleLanguage,
     setSubtitleStyle, setSubtitles, setTimelineSegments, setTimelineZoom, setTrimRange, setVideoCornerStyle,
     setTextOverlays,
+    setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
     setZoomEffects
   ]);
 
@@ -706,6 +776,7 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
       setPreviewZoom, setScreenAspectRatio, setScreenPosition, setSpeedEffects, setTransitions,
       setSubtitleLanguage, setSubtitleStyle, setSubtitles, setTimelineSegments, setTimelineZoom, setTrimRange,
       setTextOverlays,
+      setMarkers, setBrandState, setRedactions, setShapeOverlays, setAudioCleanup, setColorState, setTranslationState, setTranscript, setCursorSettings, setCanvasSettings, setKeyframes, setVideoTracks,
       setVideoCornerStyle, setZoomEffects
     })) throw new Error("The AI checkpoint could not be restored.");
     revisionRef.current = restored.revision;
@@ -743,10 +814,13 @@ export function useEditorPersistence(params: UseEditorPersistenceParams) {
     },
     hasUnsavedChanges: () => dirtyRef.current,
     isReady,
+    isNewProject,
     lastAgentEdit,
     revision,
     saving,
     saveState,
+    /** The current editor state, as it would be saved. */
+    snapshot,
     flushState: async () => {
       await saveStateRef.current();
       if (lastSaveErrorRef.current) throw lastSaveErrorRef.current;
@@ -811,6 +885,18 @@ function createRestoreActions(actions: RestoreActionParams) {
     setSubtitleStyle: actions.setSubtitleStyle,
     setSubtitles: actions.setSubtitles,
     setTextOverlays: actions.setTextOverlays,
+    setMarkers: actions.setMarkers,
+    setBrandState: actions.setBrandState,
+    setRedactions: actions.setRedactions,
+    setShapeOverlays: actions.setShapeOverlays,
+    setAudioCleanup: actions.setAudioCleanup,
+    setColorState: actions.setColorState,
+    setTranslationState: actions.setTranslationState,
+    setTranscript: actions.setTranscript,
+    setCursorSettings: actions.setCursorSettings,
+    setCanvasSettings: actions.setCanvasSettings,
+    setKeyframes: actions.setKeyframes,
+    setVideoTracks: actions.setVideoTracks,
     setTimelineSegments: actions.setTimelineSegments,
     setTimelineZoom: actions.setTimelineZoom,
     setTrimRange: actions.setTrimRange,

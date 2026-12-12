@@ -18,21 +18,8 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { resolveContainedProjectPath } from "./project-containment";
-import {
-  applyAgentEdit,
-  hasFreshDirtySession,
-  readEditorDocument,
-  undoAgentEdit
-} from "./editor-document-store";
-import {
-  getProjectAnalysisJob,
-  readCachedAnalysis,
-  startProjectAnalysis
-} from "./editor-analysis";
-import { getEditorDuration } from "../shared/editor-domain";
-import type { EditorEditOperation } from "../shared/editor-domain";
-import { operationSchema } from "../shared/editor-domain/operation-schema";
 import { resolveCatalogProject } from "../mcp/project-catalog";
+import { EditorToolRunner, editorAgentInstructions, editorToolDeclarations } from "./editor-agent-tools";
 import type {
   GeminiChatMessage,
   GeminiChatSendRequest,
@@ -44,22 +31,7 @@ const geminiBase = "https://generativelanguage.googleapis.com";
 const maxToolTurns = 8;
 const maxHistoryContents = 40;
 
-const systemInstruction = `You are the AI editing assistant inside Open Video Craft, a screen-recording video editor. You can inspect the user's project, run local analysis (transcript with word timestamps, silence ranges, filler-word candidates), and apply timeline edits.
-
-Rules:
-- Apply only what the user asked for; never add unrelated cleanup, zooms, speed-ups, captions, or transitions.
-- Always call inspect_project before your first edit in a conversation, and run_analysis before content-aware edits (cuts, filler removal, generated subtitles). Layout, styling, view, audio-level, import, and music requests do not need analysis.
-- Times are in seconds on the project timeline. Zoom scale is 1–4, targetX/targetY are 0–100 percent. Speed rates are integers 1–5. Transition types: crossfade, fade-black, slide-left, wipe-left (duration 0.1–2 s). Subtitle styles: clean, karaoke, boxed, pop.
-- The complete editor operation types are: remove_ranges, trim_clip, delete_clip, split_clip, move_clip, sequence_clips, set_audio, set_audio_lane, set_master_volume, set_background_audio, set_layout, set_background, set_camera, set_screen, set_text_overlay, remove_text_overlay, set_subtitle_preferences, set_editor_view, import_media, generate_music, set_zoom, remove_zoom, set_speed, remove_speed, set_transition, remove_transition, replace_subtitles, update_subtitle, and set_export_range.
-- set_audio and set_audio_lane use gainDb (-60 to 12) plus muted. set_master_volume uses volume 0–100. set_editor_view accepts previewQuality high/low, timelineZoom 1–10, and previewZoom 0.65–1.6.
-- set_layout uses layoutMode screen-only/camera-only/bubble/bubble-fill/presenter/side-by-side/side-overlap. set_background uses style real-world-1..6, gradient-1..3, or custom; category is image/gradient and custom also needs customImportId.
-- set_camera may set size 8–60, position on the 3x3 top/middle/bottom-left/center/right grid, shape circle/rounded/square, borderStyle none/light/accent, contentTransform {x,y,scale,mirrored}, and frame {x,y,size}. set_screen may set position {x,y,scale}, aspectRatio auto/16:9/16:10/4:3, and cornerStyle flat/soft/round.
-- set_text_overlay takes overlay {id,start,end,text,x,y,size,color,weight,animation}; x/y are 0–100, color is #RRGGBB, weight is 400/600/700/800, and animation is none/fade/pop/slide-up. remove_text_overlay takes id. set_subtitle_preferences takes optional language and style.
-- import_media accepts paths plus placement media-bin/timeline/background-audio/custom-background and optional timelineStart. generate_music accepts engine lyria-clip/lyria-pro, prompt, and optional lyrics. Use these only when explicitly requested; they are queued for the open editor so local file access and saved provider credentials stay inside the app.
-- apply_edit_plan applies one coherent plan; put every operation for the request in a single call when possible. Segment ids and item ids must come from inspect_project.
-- If a tool reports a revision conflict, call inspect_project again and retry once with the new revision.
-- After editing, tell the user plainly what changed. Keep answers short and concrete.
-- Never mention internal revision numbers, edit IDs, or checkpoint details in user-facing replies.`;
+const systemInstruction = editorAgentInstructions;
 
 interface GeminiFunctionCall {
   id?: string;
@@ -96,52 +68,11 @@ interface AgentSession {
   lastMutation: { sequence: number; recoveryText: string } | null;
 }
 
-const toolDeclarations = [
-  {
-    name: "inspect_project",
-    description:
-      "Read the complete saved project/editor state: timeline ids, media, revision, duration, composition/layout, backgrounds, camera/screen controls, text, subtitles, audio, and view settings.",
-    parameters: { type: "object", properties: {} }
-  },
-  {
-    name: "run_analysis",
-    description:
-      "Run (or fetch cached) local analysis: speech transcript with timestamps, silence ranges, filler-word candidates. Takes up to a couple of minutes on first run.",
-    parameters: { type: "object", properties: {} }
-  },
-  {
-    name: "apply_edit_plan",
-    description:
-      "Apply one revision-checked editor plan. Supports timeline edits, per-source/lane/master audio, layout/background/camera/screen composition, text overlays, subtitle settings, view quality/zoom, media import, Lyria music generation, effects, transitions, and export range.",
-    parameters: {
-      type: "object",
-      properties: {
-        summary: {
-          type: "string",
-          description: "One human-readable sentence describing the edit (shown to the user)."
-        },
-        baseRevision: {
-          type: "number",
-          description: "The project revision this plan was built against (from inspect_project)."
-        },
-        operations: {
-          type: "array",
-          description: "The typed edit operations.",
-          items: { type: "object" }
-        }
-      },
-      required: ["summary", "baseRevision", "operations"]
-    }
-  },
-  {
-    name: "undo_last_edit",
-    description: "Undo the most recent edit this assistant applied, if it is still the newest revision.",
-    parameters: { type: "object", properties: {} }
-  }
-];
+const toolDeclarations = editorToolDeclarations;
 
 export class GeminiAgentManager {
   private readonly sessions = new Map<string, AgentSession>();
+  private readonly tools: EditorToolRunner;
 
   constructor(
     private readonly input: {
@@ -151,7 +82,9 @@ export class GeminiAgentManager {
       /** Ask the open editor window to flush unsaved changes to disk. */
       requestEditorFlush: () => void;
     }
-  ) {}
+  ) {
+    this.tools = new EditorToolRunner(input);
+  }
 
   getHistory(projectId: string): GeminiChatMessage[] {
     return this.sessions.get(projectId)?.messages ?? [];
@@ -160,6 +93,18 @@ export class GeminiAgentManager {
   reset(projectId: string): void {
     this.sessions.get(projectId)?.abort?.abort();
     this.sessions.delete(projectId);
+  }
+
+  /** Continue an earlier chat: Gemini sees its text turns again. */
+  restore(projectId: string, messages: GeminiChatMessage[]): GeminiChatMessage[] {
+    this.reset(projectId);
+    const session = this.getSession(projectId);
+    session.messages = messages.slice(-maxHistoryContents);
+    session.history = session.messages.map((message) => ({
+      role: message.role === "user" ? "user" : "model",
+      parts: [{ text: message.text }]
+    }));
+    return session.messages;
   }
 
   cancel(projectId: string): boolean {
@@ -362,153 +307,9 @@ export class GeminiAgentManager {
     response: Record<string, unknown>;
     appliedEdit?: { summary: string; editId: string };
   }> {
-    try {
-      switch (call.name) {
-        case "inspect_project": {
-          update("inspecting");
-          return { response: await this.inspectProject(projectId) };
-        }
-        case "run_analysis": {
-          update("analyzing", "Analyzing the recording locally…");
-          return { response: await this.runAnalysis(projectId) };
-        }
-        case "apply_edit_plan": {
-          update("applying-edit", "Applying the edit…");
-          const summary = typeof call.args?.summary === "string" ? call.args.summary : "AI edit";
-          const baseRevision = Number(call.args?.baseRevision);
-          if (!Number.isInteger(baseRevision) || baseRevision < 0) {
-            return { response: { error: "baseRevision must come from inspect_project." } };
-          }
-          const rawOperations = Array.isArray(call.args?.operations) ? call.args.operations : [];
-          const operations: EditorEditOperation[] = [];
-          for (const raw of rawOperations) {
-            const parsed = operationSchema.safeParse(raw);
-            if (!parsed.success) {
-              return {
-                response: {
-                  error: `Invalid operation: ${parsed.error.issues[0]?.message ?? "schema mismatch"} at ${JSON.stringify(raw).slice(0, 200)}`
-                }
-              };
-            }
-            operations.push(parsed.data as EditorEditOperation);
-          }
-          if (operations.length === 0) {
-            return { response: { error: "operations must contain at least one edit operation." } };
-          }
-
-          const record = await resolveCatalogProject(this.input.userDataPath, projectId);
-          await this.flushEditorIfDirty(record.rootPath);
-          const result = await applyAgentEdit({
-            rootPath: record.rootPath,
-            baseRevision,
-            summary,
-            operations
-          });
-          session.lastEdit = {
-            editId: result.editId,
-            revision: result.document.revision,
-            summary
-          };
-          recordMutation(session, `The requested edit was applied successfully: ${summary}`);
-          return {
-            response: {
-              revision: result.document.revision,
-              editId: result.editId,
-              duration: result.edit.duration,
-              warnings: result.edit.warnings,
-              affectedClipIds: result.edit.affectedClipIds
-            },
-            appliedEdit: { summary, editId: result.editId }
-          };
-        }
-        case "undo_last_edit": {
-          if (!session.lastEdit) {
-            return { response: { error: "There is no edit from this conversation to undo." } };
-          }
-          const undoneSummary = session.lastEdit.summary;
-          const record = await resolveCatalogProject(this.input.userDataPath, projectId);
-          const document = await undoAgentEdit({
-            rootPath: record.rootPath,
-            baseRevision: session.lastEdit.revision,
-            editId: session.lastEdit.editId
-          });
-          session.lastEdit = null;
-          recordMutation(session, `The previous edit was undone successfully: ${undoneSummary}`);
-          return { response: { revision: document.revision, undone: true } };
-        }
-        default:
-          return { response: { error: `Unknown tool "${call.name}".` } };
-      }
-    } catch (error) {
-      return { response: { error: error instanceof Error ? error.message : String(error) } };
-    }
-  }
-
-  private async inspectProject(projectId: string): Promise<Record<string, unknown>> {
-    const record = await resolveCatalogProject(this.input.userDataPath, projectId);
-    await this.flushEditorIfDirty(record.rootPath);
-    const document = await readEditorDocument(record.rootPath);
-    return {
-      project: { id: record.project.id, name: record.project.name, status: record.project.status },
-      revision: document?.revision ?? 0,
-      timelineDuration: document ? getEditorDuration(document.state) : 0,
-      editorState: document?.state ?? null,
-      timeline: document?.state.timelineSegments ?? [],
-      zoomEffects: document?.state.zoomEffects ?? [],
-      speedEffects: document?.state.speedEffects ?? [],
-      transitions: document?.state.transitions ?? [],
-      subtitles: (document?.state.subtitles ?? []).slice(0, 200),
-      subtitleStyle: document?.state.subtitleStyle ?? "clean",
-      audioLevels: document?.state.audioLevels ?? {},
-      backgroundAudioIds: document?.state.backgroundAudioIds ?? [],
-      trimRange: document?.state.trimRange ?? null,
-      imports: (document?.imports ?? []).map((item) => ({
-        id: item.id, name: item.name, kind: item.kind, duration: item.duration
-      }))
-    };
-  }
-
-  private async flushEditorIfDirty(rootPath: string): Promise<void> {
-    // The renderer autosaves ~1.5 s after changes. Ask it to flush first so
-    // inspection and revision-checked edits both operate on the current state.
-    if (!(await hasFreshDirtySession(rootPath))) return;
-
-    this.input.requestEditorFlush();
-    const flushDeadline = Date.now() + 5000;
-    while (await hasFreshDirtySession(rootPath)) {
-      if (Date.now() >= flushDeadline) {
-        throw new Error("The project still has unsaved changes. Wait for autosave, then retry.");
-      }
-      await sleep(300);
-    }
-  }
-
-  private async runAnalysis(projectId: string): Promise<Record<string, unknown>> {
-    const record = await resolveCatalogProject(this.input.userDataPath, projectId);
-    const cached = await readCachedAnalysis(record.rootPath);
-    if (cached) {
-      return summarizeAnalysis(cached);
-    }
-    const editor = await readEditorDocument(record.rootPath);
-    const job = await startProjectAnalysis({
-      rootPath: record.rootPath,
-      project: record.project,
-      editor
-    });
-    // Poll the in-process job until it settles (analysis is local and bounded).
-    const deadline = Date.now() + 10 * 60_000;
-    let current = job;
-    while (current.status === "queued" || current.status === "analyzing") {
-      if (Date.now() > deadline) {
-        return { error: "Analysis timed out." };
-      }
-      await sleep(1500);
-      current = getProjectAnalysisJob(job.jobId) ?? current;
-    }
-    if (current.status === "error" || !current.result) {
-      return { error: current.message || "Analysis failed." };
-    }
-    return summarizeAnalysis(current.result);
+    const outcome = await this.tools.execute(projectId, session, call, update);
+    if (outcome.mutation) recordMutation(session, outcome.mutation);
+    return outcome;
   }
 
   private async ensureVideoUploaded(
@@ -591,24 +392,6 @@ export class GeminiAgentManager {
     session.videoFile = { uri: fileUri, mimeType, trackPath: absolutePath };
     return session.videoFile;
   }
-}
-
-function summarizeAnalysis(analysis: {
-  fingerprint: string;
-  timelineDurationSeconds?: number;
-  transcript?: { language: string | null; segments: unknown[] } | null;
-  silenceRanges?: Array<{ start: number; end: number; duration: number }>;
-  editCandidates?: { fillerWords?: unknown[] };
-  warnings?: string[];
-}): Record<string, unknown> {
-  return {
-    fingerprint: analysis.fingerprint,
-    timelineDurationSeconds: analysis.timelineDurationSeconds ?? null,
-    transcript: analysis.transcript ?? null,
-    silenceRanges: (analysis.silenceRanges ?? []).slice(0, 100),
-    fillerWordCandidates: (analysis.editCandidates?.fillerWords ?? []).slice(0, 100),
-    warnings: analysis.warnings ?? []
-  };
 }
 
 function trimHistory(session: AgentSession): void {

@@ -34,7 +34,7 @@ export function TimelineTransitionMarker(props: {
   return (
     <button
       type="button"
-      className="absolute top-[0.45rem] z-[3] grid h-[1.6rem] min-w-6 place-items-center overflow-hidden rounded-md border border-white/25 bg-[#2563eb] text-white shadow-lg hover:bg-[#3b82f6]"
+      className="absolute top-[0.45rem] z-[3] grid h-[1.6rem] min-w-6 place-items-center overflow-hidden rounded-md border border-white/25 bg-[#2563eb] text-white hover:bg-[#3b82f6]"
       title={`${transitionLabel(props.transition.type)} (${props.transition.duration.toFixed(1)}s)`}
       style={createTimelineClipStyle(
         Math.max(0, props.cutTime - props.transition.duration / 2),
@@ -70,7 +70,7 @@ export function TimelineTransitionDropTarget(props: {
       style={{ left }}
     >
       {props.active ? (
-        <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-cyan-300 px-1.5 py-0.5 text-[0.58rem] font-bold text-slate-950 shadow-lg">
+        <span className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-cyan-300 px-1.5 py-0.5 text-[0.58rem] font-bold text-slate-950">
           Drop transition
         </span>
       ) : null}
@@ -96,19 +96,19 @@ const clipBaseClassName =
   "group absolute top-[0.15rem] z-[1] inline-flex h-[2.2rem] min-w-0 cursor-move items-center gap-1.5 overflow-hidden rounded-md px-2 text-left text-[0.68rem] font-semibold text-white transition-[left,width] duration-200 ease-out hover:brightness-110 active:cursor-grabbing";
 /**
  * Border colors live in exactly one class per state. With both `border-black/40`
- * and the pink selection border present, Tailwind's stylesheet order let the
+ * and the red selection border present, Tailwind's stylesheet order let the
  * black border win and selected clips showed no outline at all.
  */
 const idleBorderClassName = "border border-black/40";
 
 /** A crisp branded border and flat tint keep selection visible without a glow. */
 const selectedOutlineClassName =
-  "z-[2] border-2 border-[#ff4b93] shadow-none after:pointer-events-none after:absolute after:inset-0 after:z-[1] after:rounded-[inherit] after:bg-[#ff4b93]/10 after:content-['']";
+  "z-[2] border-2 border-[#ff4b4b] shadow-none after:pointer-events-none after:absolute after:inset-0 after:z-[1] after:rounded-[inherit] after:bg-[#ff4b4b]/10 after:content-['']";
 const rangeSelectedOutlineClassName =
-  "outline outline-2 -outline-offset-2 outline-pink-200 shadow-none";
+  "outline outline-2 -outline-offset-2 outline-[#fbcfcf] shadow-none";
 /** Recording audio that will follow the selected picture through every edit. */
 const linkedOutlineClassName =
-  "outline outline-1 -outline-offset-1 outline-dashed outline-[#ff4b93]/80";
+  "outline outline-1 -outline-offset-1 outline-dashed outline-[#ff4b4b]/80";
 
 function getClipSelectionClassName(selected: boolean, rangeSelected?: boolean): string {
   if (!selected) return idleBorderClassName;
@@ -157,8 +157,8 @@ export function TimelineSubtitleGenerationPlaceholders(props: {
   );
 }
 
-/** Widened hit areas on both clip edges used to start a trim drag; a white
- * pill handle fades in on hover, matching the reference design. */
+/** Widened hit areas on both clip edges used to start a trim drag. On hover a
+ * red edge bar with a rounded white grip fades in. */
 function ClipTrimEdges(props: {
   onTrimPointerDown: (event: ReactPointerEvent<HTMLElement>, edge: TimelineTrimEdge) => void;
   onPointerMove?: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -168,7 +168,7 @@ function ClipTrimEdges(props: {
     <>
       <span
         data-trim-edge="start"
-        className="absolute inset-y-0 left-0 z-[4] w-2.5 cursor-ew-resize after:absolute after:bottom-2 after:left-1 after:top-2 after:w-[3px] after:rounded-full after:bg-white/85 after:opacity-0 after:transition group-hover:after:opacity-100"
+        className="absolute inset-y-0 left-0 z-[4] w-2.5 cursor-ew-resize before:absolute before:inset-y-0 before:left-0 before:w-1.5 before:bg-[#ff4b4b] before:opacity-0 before:transition after:absolute after:left-[3px] after:top-1/2 after:h-3 after:w-0.5 after:-translate-x-1/2 after:-translate-y-1/2 after:rounded-full after:bg-white after:opacity-0 after:transition group-hover:before:opacity-100 group-hover:after:opacity-100"
         onPointerDown={(event) => props.onTrimPointerDown(event, "start")}
         onPointerMove={props.onPointerMove ? (event) => { event.stopPropagation(); props.onPointerMove?.(event); } : undefined}
         onPointerUp={props.onPointerUp ? (event) => { event.stopPropagation(); props.onPointerUp?.(event); } : undefined}
@@ -176,7 +176,7 @@ function ClipTrimEdges(props: {
       />
       <span
         data-trim-edge="end"
-        className="absolute inset-y-0 right-0 z-[4] w-2.5 cursor-ew-resize after:absolute after:bottom-2 after:right-1 after:top-2 after:w-[3px] after:rounded-full after:bg-white/85 after:opacity-0 after:transition group-hover:after:opacity-100"
+        className="absolute inset-y-0 right-0 z-[4] w-2.5 cursor-ew-resize before:absolute before:inset-y-0 before:right-0 before:w-1.5 before:bg-[#ff4b4b] before:opacity-0 before:transition after:absolute after:right-[3px] after:top-1/2 after:h-3 after:w-0.5 after:translate-x-1/2 after:-translate-y-1/2 after:rounded-full after:bg-white after:opacity-0 after:transition group-hover:before:opacity-100 group-hover:after:opacity-100"
         onPointerDown={(event) => props.onTrimPointerDown(event, "end")}
         onPointerMove={props.onPointerMove ? (event) => { event.stopPropagation(); props.onPointerMove?.(event); } : undefined}
         onPointerUp={props.onPointerUp ? (event) => { event.stopPropagation(); props.onPointerUp?.(event); } : undefined}
@@ -331,7 +331,7 @@ export function TimelineSpeedClip(props: {
     <button
       className={cx(
         clipBaseClassName,
-        "bg-[#5b21b6]",
+        "bg-[#c2410c]",
         getClipSelectionClassName(props.selected, props.rangeSelected)
       )}
       type="button"

@@ -1,9 +1,10 @@
 /**
- * Editor top bar: wordmark, editable project name, and the AI / Projects /
- * Save / Export actions on the right.
+ * Editor top bar: a back chevron and the wordmark, the editable project name,
+ * and the Dashboard / Save / Export actions on the right. AI lives in the tool
+ * rail, and edits autosave, so the bar stays short.
  */
 import { useEffect, useRef, useState } from "react";
-import { FolderKanban, Pencil, Save, Sparkles } from "lucide-react";
+import { ChevronLeft, LayoutDashboard, Save } from "lucide-react";
 
 const topbarActionClassName =
   "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-[0.78rem] font-semibold text-neutral-200 transition hover:bg-white/[0.08] hover:text-white";
@@ -15,7 +16,6 @@ export function EditorTopbar(props: {
   onBackHome: () => void;
   onRename: (name: string) => void;
   onOpenExport: () => void;
-  onOpenAi: () => void;
   onSave: () => void;
 }) {
   const [draftName, setDraftName] = useState(props.projectName);
@@ -42,8 +42,18 @@ export function EditorTopbar(props: {
 
   return (
     <header className="editor-topbar grid h-[3.25rem] grid-cols-[minmax(0,1fr)_minmax(180px,auto)_minmax(0,1fr)] items-center bg-[#0b0b0d] px-4">
-      <div className="inline-flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-[0.9rem] font-bold tracking-tight text-white">
+      <div className="-ml-1.5 inline-flex min-w-0 items-center gap-1.5">
+        <button
+          className="grid size-8 flex-none place-items-center rounded-lg text-neutral-300 transition hover:bg-white/[0.08] hover:text-white"
+          type="button"
+          title="Back to Home"
+          aria-label="Back to Home"
+          data-editor-back-home
+          onClick={props.onBackHome}
+        >
+          <ChevronLeft size={18} strokeWidth={2.2} />
+        </button>
+        <span className="truncate text-[0.9rem] font-bold tracking-[-0.02em] text-white">
           Open Video Craft
         </span>
       </div>
@@ -72,24 +82,19 @@ export function EditorTopbar(props: {
             }
           }}
         />
-        <Pencil size={13} className="flex-none text-neutral-500" />
       </div>
 
       <div className="editor-topbar-actions inline-flex min-w-0 items-center justify-end gap-1">
-        <button className={topbarActionClassName} type="button" title="AI video editing" onClick={props.onOpenAi}>
-          <Sparkles size={15} />
-          <span className="editor-action-label">AI</span>
-        </button>
-        <button className={topbarActionClassName} type="button" title="Back to projects" onClick={props.onBackHome}>
-          <FolderKanban size={15} />
-          <span className="editor-action-label">Projects</span>
+        <button className={topbarActionClassName} type="button" title="Back to dashboard" onClick={props.onBackHome}>
+          <LayoutDashboard size={15} />
+          <span className="editor-action-label">Dashboard</span>
         </button>
         <button className={topbarActionClassName} type="button" title="Save project" onClick={props.onSave}>
           <Save size={15} />
           <span className="editor-action-label">Save</span>
         </button>
         <button
-          className="editor-export-button group relative ml-1.5 h-9 w-[6.8rem] overflow-hidden rounded-lg border border-white/[0.08] bg-[#20232b] text-[0.78rem] font-bold text-white shadow-[0_6px_16px_rgb(0_0_0_/_0.25)] outline-none disabled:cursor-not-allowed disabled:opacity-55"
+          className="editor-export-button group relative ml-1.5 h-9 w-[6.8rem] overflow-hidden rounded-lg border border-white/[0.08] bg-[#20232b] text-[0.78rem] font-bold text-white outline-none disabled:cursor-not-allowed disabled:opacity-55"
           type="button"
           title="Export video"
           data-editor-export-button

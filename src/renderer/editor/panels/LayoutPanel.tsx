@@ -2,7 +2,7 @@
  * Layout tool: layout mode, screen scale/aspect/corners, and camera shape/size/
  * position/crop controls.
  */
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { User } from "lucide-react";
 import { RangeControl } from "../controls";
 import { getLayoutPresetDiagram, type PercentFrame } from "../layout-geometry";
@@ -106,9 +106,12 @@ export function LayoutPanel(props: {
   onCameraPositionChange: (position: CameraPosition) => void;
   onCameraSizeChange: (size: number) => void;
   onCornerStyleChange: (style: VideoCornerStyle) => void;
+  /** Shown above the presets, inside the scrolling panel (the canvas shape). */
+  header?: ReactNode;
 }) {
   return (
     <div className="grid min-h-0 content-start gap-4 overflow-auto">
+      {props.header}
       <div className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
         Presets
       </div>
@@ -317,7 +320,7 @@ function LayoutPresetThumbnail(props: { layoutMode: LayoutMode }) {
       ) : null}
       {diagram.camera ? (
         <b
-          className={`absolute grid place-items-center overflow-hidden bg-white text-slate-500 shadow-[0_1px_4px_rgb(0_0_0_/_0.45)] ${
+          className={`absolute grid place-items-center overflow-hidden bg-white text-slate-500 shadow-[inset_0_0_0_1px_rgb(15_23_42_/_0.16)] ${
             diagram.camera.shape === "circle" ? "rounded-full" : ""
           }`}
           style={toPercentStyle(diagram.camera)}

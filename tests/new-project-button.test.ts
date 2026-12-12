@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { NewProjectButton } from "../src/renderer/home/NewProjectButton";
 
 describe("NewProjectButton", () => {
-  it("renders a responsive pink halftone action with an accessible name", () => {
+  it("renders a flat red primary action with an accessible name", () => {
     const html = renderToStaticMarkup(createElement(NewProjectButton, {
       disabled: false,
       onClick: () => undefined
@@ -12,13 +12,10 @@ describe("NewProjectButton", () => {
 
     expect(html).toContain('aria-label="New Project"');
     expect(html).toContain("data-new-project-button");
-    expect(html.match(/new-project-bubble"/g)).toHaveLength(26);
-    expect(html).toContain("new-project-pixel-belt");
-    expect(html).toContain("new-project-pixel-pattern-first");
-    expect(html).toContain("new-project-pixel-pattern-second");
-    expect(html).not.toContain("new-project-pixel-runner");
-    expect(html).not.toContain("new-project-light-sweep");
-    expect(html).toContain("focus-visible:ring-2");
+    expect(html).toContain("primary-action-button");
+    expect(html).not.toContain("new-project-bubble");
+    expect(html).not.toContain("shadow-");
+    expect(html).not.toContain("border-pink");
     expect(html).toContain("New Project");
   });
 

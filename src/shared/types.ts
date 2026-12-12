@@ -309,7 +309,7 @@ export interface EditorProjectStateView {
   imports: Array<EditorProjectImportInput & { url: string }>;
 }
 
-export type AiProvider = "codex" | "claude";
+export type AiProvider = "codex" | "claude" | "gemini";
 
 export interface AiConnectionProviderStatus {
   provider: AiProvider;
@@ -342,10 +342,19 @@ export interface UndoAgentEditRequest {
   editId: string;
 }
 
-export type ExportVideoFormat = "mp4" | "webm" | "mov";
+/** "mp3" is the dialog's "Audio" choice: the mixed soundtrack with no picture. */
+export type ExportVideoFormat = "mp4" | "webm" | "mov" | "gif" | "mp3";
+export const exportVideoFormats: readonly ExportVideoFormat[] = ["mp4", "webm", "mov", "gif", "mp3"];
 
-export type ExportResolution = "source" | "720p" | "1080p" | "1440p";
-export type ExportSubtitleMode = "burn-in" | "sidecar" | "none";
+export type ExportResolution = "source" | "720p" | "1080p" | "1440p" | "2160p";
+export const exportResolutions: readonly ExportResolution[] = ["source", "720p", "1080p", "1440p", "2160p"];
+/** "tracks" puts every language into the file as switchable subtitle tracks (MP4, MOV, WebM). */
+export type ExportSubtitleMode = "burn-in" | "sidecar" | "tracks" | "none";
+export type ExportFrameRate = 30 | 60;
+/** Encoder effort traded against file size. */
+export type ExportQuality = "small" | "balanced" | "best";
+/** Output frame shape: 16:9, 9:16 or 1:1. */
+export type ExportShape = "wide" | "tall" | "square" | "portrait";
 
 export interface ExportVideoRequest {
   /** Renderer-generated UUID used for progress events and cancellation. */
@@ -368,17 +377,47 @@ export interface ExportVideoRequest {
   backgroundAudioImportIds: string[];
   subtitles: Array<{ start: number; end: number; text: string }>;
   subtitleMode?: ExportSubtitleMode;
+  /** The language burned in: a translation's code, or null for the original. Defaults to the one the preview shows. */
+  subtitleLanguage?: string | null;
   /**
    * Timeline text overlays, in timeline time. Only the import export path
    * needs these: the project path reads them from the persisted document.
    */
   textOverlays?: TextOverlay[];
+  /** Defaults to 30. GIFs always render at 15. */
+  frameRate?: ExportFrameRate;
+  /** Defaults to "balanced". */
+  quality?: ExportQuality;
+  /** Defaults to "wide". Taller shapes letterbox the edit over a blurred copy of itself. */
+  shape?: ExportShape;
+  /** Also write a PNG still from the middle of the export next to it. */
+  thumbnail?: boolean;
+  /** Write the project's chapters into the file (MP4, MOV and WebM). */
+  chapters?: boolean;
+  /** Also save the YouTube chapter list as a text file next to the export. */
+  chaptersText?: boolean;
+  /**
+   * Where to write, as picked in the dialog. Main only accepts a path in the
+   * default export folder or one the user picked in a save dialog; without it
+   * main asks with a save dialog, as before.
+   */
+  outputPath?: string;
 }
 
 export interface ExportVideoResult {
   path: string;
   bytesWritten: number;
   subtitlePath: string | null;
+  thumbnailPath?: string | null;
+  chaptersPath?: string | null;
+}
+
+/** A save location for an export: a folder plus a file name without extension. */
+export interface ExportSaveTarget {
+  directory: string;
+  stem: string;
+  /** True when the user picked it in a save dialog rather than taking the default. */
+  chosen: boolean;
 }
 
 export interface ExportProgress {
@@ -392,13 +431,15 @@ export interface ExportProgress {
 /* ------------------------------------------------------------------ */
 
 export type SttProviderId = "whisper-local" | "cohere" | "gemini";
-export type ProviderKeyId = "cohere" | "gemini";
+export type ProviderKeyId = "cohere" | "gemini" | "openai";
 
 /** Renderer-facing view of stored provider credentials. Never contains keys. */
 export interface ProviderKeysView {
   sttProvider: SttProviderId;
   hasCohereKey: boolean;
   hasGeminiKey: boolean;
+  /** OpenAI key for the assistant's GPT engine. */
+  hasOpenAiKey: boolean;
   cohereLanguage: string;
   encryptionAvailable: boolean;
 }
@@ -408,6 +449,7 @@ export interface UpdateProviderKeysRequest {
   /** New key to store; null clears the stored key; undefined leaves it. */
   cohereApiKey?: string | null;
   geminiApiKey?: string | null;
+  openaiApiKey?: string | null;
   cohereLanguage?: string;
 }
 
@@ -516,8 +558,40 @@ export interface ClaudeChatSendRequest {
   message: string;
 }
 
-/** Which model drives the in-app editing assistant. */
-export type AssistantEngine = "claude" | "gemini";
+/**
+ * Which AI drives the in-app editing assistant. Coding tools on this
+ * computer (Claude Code, Codex CLI, Gemini CLI) edit through the bundled MCP
+ * server; models with an API key (Gemini, GPT) or a local Ollama model run
+ * the same editing tools through the app's built-in agent.
+ */
+export type AssistantEngine = "claude" | "codex" | "gemini-cli" | "gemini" | "openai" | "ollama";
+
+export const assistantEngines: readonly AssistantEngine[] = [
+  "claude", "codex", "gemini-cli", "gemini", "openai", "ollama"
+];
+
+export type AssistantEngineReadiness = "ready" | "checking" | "setup" | "missing";
+
+export interface AssistantEngineStatus {
+  engine: AssistantEngine;
+  readiness: AssistantEngineReadiness;
+  /** Short detail, e.g. the CLI version or the local model Ollama will use. */
+  detail: string | null;
+}
+
+/** One message for any assistant engine. */
+export interface AssistantSendRequest {
+  engine: AssistantEngine;
+  projectId: string;
+  message: string;
+}
+
+/** Reopen an earlier chat: the engine continues from this transcript. */
+export interface AssistantRestoreRequest {
+  engine: AssistantEngine;
+  projectId: string;
+  messages: GeminiChatMessage[];
+}
 
 export type GeminiChatRole = "user" | "assistant";
 

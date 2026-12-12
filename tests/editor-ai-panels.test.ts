@@ -12,6 +12,7 @@ const providerKeys: ProviderKeysView = {
   sttProvider: "whisper-local",
   hasCohereKey: false,
   hasGeminiKey: true,
+  hasOpenAiKey: false,
   cohereLanguage: "en",
   encryptionAvailable: true
 };
@@ -21,7 +22,7 @@ const missingGeminiKey: ProviderKeysView = {
 };
 
 describe("editor AI and audio panels", () => {
-  it("starts the Audio panel at Master volume without the live meter", () => {
+  it("starts the Audio panel with Clean up audio, then Master volume, without the live meter", () => {
     const html = renderToStaticMarkup(createElement(AudioPanel, {
       masterVolume: 100,
       audioSources: [],
@@ -29,9 +30,25 @@ describe("editor AI and audio panels", () => {
       onMasterVolumeChange: () => undefined,
       onAddBackgroundMusic: () => undefined,
       onSelectItem: () => undefined,
-      onSetAudioLevel: () => undefined
+      onSetAudioLevel: () => undefined,
+      cleanup: {
+        voice: { noise: true, noiseAmount: 50, loudness: false, target: -14 },
+        ducking: { enabled: false, amount: 12 },
+        hasMusic: false,
+        listen: { status: "idle", error: null, playing: null, onPlay: () => undefined },
+        onVoiceChange: () => undefined,
+        onDuckingChange: () => undefined,
+        onEnhance: () => undefined
+      }
     }));
 
+    expect(html).toContain("Enhance voice");
+    expect(html).toContain("Remove background noise");
+    // Echo removal needs a speech model, so its switch is off and disabled.
+    expect(html).toMatch(/aria-checked="false" aria-label="Reduce room echo" disabled=""/);
+    expect(html).toContain("Lower music when you talk");
+    expect(html).toContain("Add music to the timeline to use this");
+    expect(html.indexOf("Enhance voice")).toBeLessThan(html.indexOf("Master volume"));
     expect(html).toContain("Master volume");
     expect(html).toContain("data-range-control");
     expect(html).toContain("data-range-fill");
@@ -90,7 +107,7 @@ describe("editor AI and audio panels", () => {
     expect(assistantHtml).toMatch(/<textarea[^>]*disabled=""/);
   });
 
-  it("uses the shared glowing status pill for missing Gemini keys", () => {
+  it("uses the shared neutral key pill for missing Gemini keys", () => {
     const musicHtml = renderToStaticMarkup(createElement(MusicPanel, {
       generationState: "idle",
       progress: null,
@@ -117,8 +134,9 @@ describe("editor AI and audio panels", () => {
     for (const html of [musicHtml, assistantHtml]) {
       expect(html).toContain("data-api-key-prompt");
       expect(html).toContain("rounded-full");
-      expect(html).toContain("shadow-[inset_0_0_14px");
-      expect(html).toContain("border-cyan-300/70");
+      expect(html).toContain("bg-white/[0.07]");
+      // Neutral pill: no glow, no tinted border.
+      expect(html).not.toMatch(/0_0_14px|0_0_20px|border-cyan|drop-shadow/);
       expect(html).not.toMatch(/border-amber-300\/70|rounded-md border border-amber-400\/40/);
     }
   });
@@ -150,8 +168,9 @@ describe("editor AI and audio panels", () => {
     expect(html).toContain("data-assistant-composer");
     expect(html).toContain("overflow-y-auto");
     expect(html).toContain("[overflow-wrap:anywhere]");
-    expect(html).toContain("bg-rose-500/[0.08]");
-    expect(html).not.toContain("bg-red-500/10");
+    expect(html).toContain("data-assistant-error");
+    // Errors use a neutral notice card, not a tinted red box.
+    expect(html).not.toMatch(/bg-rose-500|bg-red-500\/10|border-rose/);
     expect(html).not.toMatch(/violet|purple|Let Gemini watch|type="checkbox"/i);
   });
 
@@ -221,5 +240,67 @@ describe("Claude Code assistant engine", () => {
   it("names Claude Code in errors", () => {
     expect(renderClaudePanel({ availability: "available", chatError: "Not signed in" }))
       .toContain("Claude Code couldn’t complete this request");
+  });
+});
+
+describe("assistant engines and chats", () => {
+  function renderPanel(overrides: Record<string, unknown> = {}) {
+    return renderToStaticMarkup(createElement(AssistantPanel, {
+      projectId: "project-1",
+      engine: "codex",
+      engineStatuses: {
+        codex: { engine: "codex", readiness: "ready", detail: null },
+        "gemini-cli": { engine: "gemini-cli", readiness: "missing", detail: null },
+        ollama: { engine: "ollama", readiness: "ready", detail: "qwen3:8b" }
+      },
+      onEngineChange: () => undefined,
+      providerKeys,
+      messages: [],
+      sending: false,
+      statusMessage: null,
+      chatError: null,
+      onSend: () => undefined,
+      onCancel: () => undefined,
+      onReset: () => undefined,
+      onUndoEdit: () => undefined,
+      onOpenAiSettings: () => undefined,
+      chats: [],
+      onNewChat: () => undefined,
+      onOpenChat: () => undefined,
+      ...overrides
+    }));
+  }
+
+  it("names the chosen engine with its logo and lets a ready CLI chat", () => {
+    const html = renderPanel();
+    expect(html).toContain('data-assistant-engine="codex"');
+    expect(html).toContain("Codex CLI");
+    expect(html).toContain("OpenAI · your CLI");
+    expect(html).toContain("Tell Codex what to change");
+    expect(html).not.toMatch(/<textarea[^>]*disabled=""/);
+  });
+
+  it("explains how to set up an engine that is not installed", () => {
+    const html = renderPanel({ engine: "gemini-cli" });
+    expect(html).toContain('data-assistant-engine-setup="gemini-cli"');
+    expect(html).toContain("npm install -g @google/gemini-cli");
+    expect(html).toMatch(/<textarea[^>]*disabled=""/);
+  });
+
+  it("asks for an OpenAI key before GPT can edit", () => {
+    const html = renderPanel({ engine: "openai" });
+    expect(html).toContain("Add your OpenAI API key");
+    expect(html).toContain("Add API key");
+  });
+
+  it("shows the chat bar with history, new chat and delete", () => {
+    const html = renderPanel({
+      messages: [{ id: "m1", role: "user", text: "Add zooms", createdAt: 1, editSummary: null, editId: null }]
+    });
+    expect(html).toContain("data-assistant-chat-title");
+    expect(html).toContain(">Add zooms<");
+    expect(html).toContain('aria-label="Previous chats"');
+    expect(html).toContain('aria-label="New chat"');
+    expect(html).toContain('aria-label="Delete this chat"');
   });
 });

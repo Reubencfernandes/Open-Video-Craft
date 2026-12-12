@@ -1,5 +1,6 @@
 /** Controls for adding, styling, and positioning freeform text. */
 import { Plus, Trash2 } from "lucide-react";
+import type { ReactNode } from "react";
 import { BubbleActionButton } from "../../BubbleActionButton";
 import { FloatingSelect } from "../FloatingSelect";
 import { RangeControl } from "../controls";
@@ -35,11 +36,16 @@ export function TextPanel(props: {
   onSelect: (id: string) => void;
   onUpdate: (id: string, updates: Partial<TextOverlay>) => void;
   onRemove: (id: string) => void;
+  /** Shapes go above the text controls (the tool is "Text & shapes"). */
+  header?: ReactNode;
+  shapeSelected?: boolean;
 }) {
   const selected = props.selectedOverlay;
 
   return (
     <div className="grid min-h-0 min-w-0 content-start gap-3 overflow-auto">
+      {props.header}
+      {props.header ? <span className="mt-2 truncate text-xs font-extrabold uppercase tracking-[0.05em] text-[#62748e]">Text</span> : null}
       <BubbleActionButton
         className="min-h-11 w-full min-w-0 rounded-xl px-4 text-sm font-extrabold"
         data-add-text-to-viewport
@@ -76,7 +82,7 @@ export function TextPanel(props: {
         </div>
       ) : null}
 
-      {!selected ? (
+      {!selected && props.shapeSelected ? null : !selected ? (
         <div className="rounded-lg border border-dashed border-white/10 p-4 text-center text-xs leading-5 text-slate-500">
           Add text to the current frame, then style and position it here.
         </div>

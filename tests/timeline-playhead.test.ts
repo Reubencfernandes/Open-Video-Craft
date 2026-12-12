@@ -129,10 +129,10 @@ describe("timeline trim handles", () => {
     const selectedClip = host.querySelector<HTMLElement>("[data-segment-id='clip']");
     expect(handle).not.toBeNull();
     expect(selectedClip?.className).toContain("border-2");
-    expect(selectedClip?.className).toContain("border-[#ff4b93]");
+    expect(selectedClip?.className).toContain("border-[#ff4b4b]");
     expect(selectedClip?.className).toContain("shadow-none");
     expect(selectedClip?.className).not.toContain("0_0_14px");
-    expect(selectedClip?.className).toContain("after:bg-[#ff4b93]/10");
+    expect(selectedClip?.className).toContain("after:bg-[#ff4b4b]/10");
     handle?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     handle?.dispatchEvent(new Event("pointermove", { bubbles: true }));
     handle?.dispatchEvent(new Event("pointerup", { bubbles: true }));
@@ -315,7 +315,7 @@ describe("persistent effect lanes", () => {
     expect(host.querySelector('[data-timeline-track="Zoom"]')).not.toBeNull();
     expect(host.querySelector('[data-timeline-track="Speed"]')).not.toBeNull();
     expect(host.querySelector('[data-timeline-track="Subtitles"]')).not.toBeNull();
-    expect(host.querySelector('[data-timeline-track="Text"]')).not.toBeNull();
+    expect(host.querySelector('[data-timeline-lane="text"]')).not.toBeNull();
 
     const zoom = host.querySelector<HTMLElement>('[data-zoom-effect-id="zoom-1"]');
     const speed = host.querySelector<HTMLElement>('[data-speed-effect-id="speed-1"]');
@@ -374,7 +374,7 @@ describe("persistent effect lanes", () => {
     expect(host.querySelector('[data-timeline-track="Zoom"]')).not.toBeNull();
     expect(host.querySelector('[data-timeline-track="Speed"]')).not.toBeNull();
     expect(host.querySelector('[data-timeline-track="Subtitles"]')).not.toBeNull();
-    expect(host.querySelector('[data-timeline-track="Text"]')).not.toBeNull();
+    expect(host.querySelector('[data-timeline-lane="text"]')).not.toBeNull();
   });
 
   it("shows timeline feedback while subtitles are processing", () => {
@@ -414,7 +414,7 @@ describe("persistent effect lanes", () => {
     expect(
       host
         .querySelector('[data-speed-effect-id="speed-1"]')
-        ?.classList.contains("outline-pink-200")
+        ?.classList.contains("outline-[#fbcfcf]")
     ).toBe(true);
     expect(
       host.querySelector('[data-subtitle-id="subtitle-1"]')?.classList.contains("outline")
@@ -424,7 +424,7 @@ describe("persistent effect lanes", () => {
     ).toBe(false);
   });
 
-  it("shows one pink rectangle without item outlines while the pointer is dragging", () => {
+  it("shows one light-red rectangle without item outlines while the pointer is dragging", () => {
     const host = renderTimeline({
       rangeSelection: {
         start: 4,
@@ -440,7 +440,7 @@ describe("persistent effect lanes", () => {
     expect(host.querySelectorAll("[data-timeline-range-selection]")).toHaveLength(1);
     expect(selection?.dataset.timelineRangeLanes).toBe("speed,subtitles");
     expect(selection?.dataset.timelineRangeDragging).toBe("true");
-    expect(selection?.className).toContain("bg-pink-400/[0.16]");
+    expect(selection?.className).toContain("bg-[#f47272]/[0.16]");
     // The box must track the pointer exactly, not animate toward it.
     expect(selection?.className).not.toContain("transition");
     expect(selectionFrame?.className).not.toContain("transition");

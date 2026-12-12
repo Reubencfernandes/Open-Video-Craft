@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   applyEditorOperations,
+  getScreenItemId,
   parseEditorDocument,
   validateEditorStateSnapshot
 } from "../shared/editor-domain";
@@ -15,7 +16,9 @@ import type {
   EditorStateSnapshot
 } from "../shared/editor-domain";
 import type { EditorProjectImport, EditorProjectStateFile } from "../shared/types";
-import { parseEditorProjectStateFile, writeJsonFileAtomic } from "./project-file";
+import { parseEditorProjectStateFile, readProjectFile, writeJsonFileAtomic } from "./project-file";
+import { findTimelineAudibleRanges } from "./timeline-silence";
+import { readPointerRecording } from "./pointer-recorder";
 import { editorStateFileName } from "./project-paths";
 import { resolveContainedProjectPath } from "./project-containment";
 
@@ -100,7 +103,24 @@ export async function applyAgentEdit(input: {
   if (current.revision !== input.baseRevision) {
     throw new EditorRevisionConflictError(input.baseRevision, current.revision);
   }
-  const edit = applyEditorOperations(current.state, input.operations);
+  // remove_pauses needs to know where the timeline has sound, which only the
+  // media files can tell.
+  const audibleRanges = input.operations.some((operation) => operation.type === "remove_pauses")
+    ? (await findTimelineAudibleRanges({
+        rootPath: input.rootPath,
+        project: await readProjectFile(input.rootPath),
+        document: current
+      })).audible
+    : undefined;
+  // zoom_on_clicks and a following crop need the pointer recorded beside the screen.
+  const pointer = input.operations.some((operation) =>
+    operation.type === "zoom_on_clicks" || (operation.type === "set_screen_crop" && operation.screen === "follow" && !operation.points))
+    ? {
+      recording: await readPointerRecording(input.rootPath),
+      itemId: getScreenItemId((await readProjectFile(input.rootPath)).id)
+    }
+    : undefined;
+  const edit = applyEditorOperations(current.state, input.operations, { audibleRanges, pointer });
   const editId = randomUUID();
   const document = await saveEditorDocument({
     rootPath: input.rootPath,

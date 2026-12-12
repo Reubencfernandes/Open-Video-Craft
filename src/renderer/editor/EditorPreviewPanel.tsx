@@ -2,10 +2,12 @@
  * Preview shell: the framed preview area, the transport bar (skip / step /
  * play), and the hidden audio elements that play timeline audio clips.
  */
+import type { PreviewColor } from "./PreviewVideo";
 import type {
   CSSProperties,
   MutableRefObject,
   PointerEvent as ReactPointerEvent,
+  ReactNode,
   RefObject
 } from "react";
 import { PreviewContent } from "./PreviewContent";
@@ -18,6 +20,14 @@ import {
 import { PreviewTransportBar } from "./PreviewTransportBar";
 import { TimelineAudioElements } from "./TimelineAudioElements";
 import { TextOverlayLayer } from "./TextOverlayLayer";
+import { LowerThirdLayer, WatermarkLayer } from "./BrandOverlayLayers";
+import { RedactionLayer } from "./RedactionLayer";
+import { ClickEffectLayer } from "./ClickEffectLayer";
+import { CanvasViewport } from "./CanvasViewport";
+import { SubtitleOverlay } from "./PreviewContent";
+import type { CanvasLayout, CanvasShape } from "../../shared/editor-domain";
+import { ShapeOverlayLayer } from "./ShapeOverlayLayer";
+import { OverlayClipLayer, type OverlayClipLayerProps } from "./OverlayClipLayer";
 import { useElementFullscreen } from "./useElementFullscreen";
 import { getActiveTimelineTransition } from "./transition-utils";
 import type { ViewportSnapOverlay } from "./layout-snapping";
@@ -29,8 +39,12 @@ import type {
   ScreenLayoutDragMode,
   SubtitleSegment,
   SubtitleStyle,
+  LowerThird,
+  Redaction,
+  ShapeOverlay,
   TextOverlay,
-  TimelineMediaClip
+  TimelineMediaClip,
+  Watermark
 } from "./types";
 
 export function EditorPreviewPanel(props: {
@@ -55,6 +69,34 @@ export function EditorPreviewPanel(props: {
   subtitleStyle: SubtitleStyle;
   textOverlays: TextOverlay[];
   selectedTextOverlayId: string | null;
+  watermark: Watermark | null;
+  watermarkUrl: string | null;
+  shapes: ShapeOverlay[];
+  /** Recorded clicks (timeline time) and the Cursor tool's effect for them. */
+  clickEffect?: { effect: import("../../shared/editor-domain").ClickEffect; color: string; clicks: Array<{ time: number; x: number; y: number }> } | null;
+  /** A 9:16, 1:1 or 4:5 canvas and its layout; null for 16:9. */
+  /** Clips on Video 2 and above. */
+  overlayClips?: OverlayClipLayerProps;
+  canvas?: {
+    shape: CanvasShape;
+    layout: CanvasLayout;
+    safeAreas: boolean;
+    editable: boolean;
+    onFrame: (x: number, done: boolean) => void;
+  } | null;
+  /** Shortcut pills, drawn like callouts but not editable. */
+  shortcutPills?: ShapeOverlay[];
+  screenColor?: PreviewColor | null;
+  shapesEditable: boolean;
+  selectedShapeId: string | null;
+  onShapeSelect: (id: string) => void;
+  onShapeChange: (id: string, box: Pick<ShapeOverlay, "x" | "y" | "width" | "height">, done: boolean) => void;
+  redactions: Redaction[];
+  redactionsEditable: boolean;
+  selectedRedactionId: string | null;
+  onRedactionSelect: (id: string) => void;
+  onRedactionChange: (id: string, box: Pick<Redaction, "x" | "y" | "width" | "height">, done: boolean) => void;
+  lowerThird: LowerThird | null;
   currentTime: number;
   playing: boolean;
   currentFrame: number;
@@ -106,10 +148,46 @@ export function EditorPreviewPanel(props: {
   // and wipe must composite over the frame's Style background so it stays
   // visible around a scaled screen instead of being replaced by black.
   const blackBackdrop = activeTransition?.transition.type === "fade-black";
+  const canvas = props.canvas ?? null;
+  // In a shaped canvas the viewport takes the preview zoom and the 16:9 frame fills its slot.
   const previewFrameStyle = {
     ...props.previewFrameStyle,
-    "--preview-zoom": props.previewZoom
+    "--preview-zoom": canvas ? 1 : props.previewZoom
   } as CSSProperties;
+  const cameraOffstage = Boolean(canvas && !(canvas.layout.screen === "fit" && canvas.layout.camera === "bubble"));
+  const brandLayers = (
+    <>
+      <WatermarkLayer watermark={props.watermark} url={props.watermarkUrl} />
+      <LowerThirdLayer lowerThird={props.lowerThird} currentTime={props.currentTime} />
+    </>
+  );
+  const wrapCanvas = (frame: ReactNode) => canvas ? (
+    <CanvasViewport
+      shape={canvas.shape}
+      layout={canvas.layout}
+      currentTime={props.currentTime}
+      zoom={props.previewZoom}
+      mainVideoRef={props.mainVideoRef}
+      cameraRef={props.cameraRef}
+      showCamera={Boolean(props.projectCamera) && props.isProjectCompositionSelected}
+      safeAreas={canvas.safeAreas}
+      editable={canvas.editable}
+      onFrame={canvas.onFrame}
+      overlay={
+        <>
+          {brandLayers}
+          <SubtitleOverlay
+            subtitle={props.activeSubtitle}
+            currentTime={props.currentTime}
+            style={props.subtitleStyle}
+            onClick={props.onSubtitleClick}
+          />
+        </>
+      }
+    >
+      {frame}
+    </CanvasViewport>
+  ) : frame;
 
   return (
     <section
@@ -124,7 +202,7 @@ export function EditorPreviewPanel(props: {
       </div>
 
       <div className="editor-preview-stage flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-auto bg-black p-4">
-        <div className={`editor-preview-frame ${props.previewClassName}`} style={previewFrameStyle}>
+        {wrapCanvas(<div className={`editor-preview-frame ${props.previewClassName}`} style={previewFrameStyle}>
           {blackBackdrop ? (
             <span className="pointer-events-none absolute inset-0 z-0 bg-black" aria-hidden="true" />
           ) : null}
@@ -140,6 +218,7 @@ export function EditorPreviewPanel(props: {
                 : { zIndex: 1 }}
             >
               <PreviewContent
+                screenColor={props.screenColor}
                 item={previewItem}
                 isProjectCompositionSelected={props.isProjectCompositionSelected}
                 projectCamera={props.projectCamera}
@@ -149,8 +228,9 @@ export function EditorPreviewPanel(props: {
                 cameraVideoStyle={props.cameraVideoStyle}
                 screenEditEnabled={props.screenEditEnabled && !activeTransition}
                 cameraEditEnabled={props.cameraEditEnabled && !activeTransition}
-                activeSubtitle={props.activeSubtitle}
+                activeSubtitle={canvas ? null : props.activeSubtitle}
                 subtitleStyle={props.subtitleStyle}
+                cameraOffstage={cameraOffstage}
                 currentTime={props.currentTime}
                 previewQuality={props.previewQuality}
                 mainVideoRef={props.mainVideoRef}
@@ -190,6 +270,49 @@ export function EditorPreviewPanel(props: {
               opaqueBackdrop={blackBackdrop}
             />
           ) : null}
+          {!activeTransition && !(props.isProjectCompositionSelected && props.layoutMode === "camera-only") ? (
+            <RedactionLayer
+              redactions={props.redactions}
+              currentTime={props.currentTime}
+              screenStyle={props.screenStyle}
+              videoRef={props.mainVideoRef}
+              editable={props.redactionsEditable}
+              selectedId={props.selectedRedactionId}
+              onSelect={props.onRedactionSelect}
+              onChange={props.onRedactionChange}
+            />
+          ) : null}
+          {props.clickEffect && !activeTransition && !(props.isProjectCompositionSelected && props.layoutMode === "camera-only") ? (
+            <ClickEffectLayer
+              clicks={props.clickEffect.clicks}
+              effect={props.clickEffect.effect}
+              color={props.clickEffect.color}
+              currentTime={props.currentTime}
+              screenStyle={props.screenStyle}
+            />
+          ) : null}
+          {props.overlayClips && props.overlayClips.clips.length > 0 ? (
+            <OverlayClipLayer {...props.overlayClips} currentTime={props.currentTime} playing={props.playing} />
+          ) : null}
+          {canvas ? null : brandLayers}
+          <ShapeOverlayLayer
+            shapes={props.shapes}
+            currentTime={props.currentTime}
+            editable={props.shapesEditable}
+            selectedId={props.selectedShapeId}
+            onSelect={props.onShapeSelect}
+            onChange={props.onShapeChange}
+          />
+          {props.shortcutPills?.length ? (
+            <ShapeOverlayLayer
+              shapes={props.shortcutPills}
+              currentTime={props.currentTime}
+              editable={false}
+              selectedId={null}
+              onSelect={() => undefined}
+              onChange={() => undefined}
+            />
+          ) : null}
           <TextOverlayLayer
             overlays={props.textOverlays}
             currentTime={props.currentTime}
@@ -198,7 +321,7 @@ export function EditorPreviewPanel(props: {
             onMove={props.onTextOverlayMove}
           />
           <PreviewLayoutGrid overlay={props.snapOverlay} />
-        </div>
+        </div>)}
       </div>
 
       <PreviewTransportBar

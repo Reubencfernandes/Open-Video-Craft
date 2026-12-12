@@ -32,6 +32,8 @@ export function UpdateNotification(props: {
       message={status.message}
       progress={status.state === "downloading" ? status.downloadProgress : null}
       primaryAction={status.state === "downloaded" ? { label: "Restart", onClick: props.onInstall } : undefined}
+      busy={status.state === "checking" || status.state === "available" || status.state === "downloading"}
+      dismissLabel={status.state === "downloaded" ? "Later" : undefined}
       onDismiss={() => setDismissedKey(key)}
     />
   );

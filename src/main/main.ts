@@ -18,11 +18,14 @@ import {
 } from "electron";
 import { promises as fs, watch as watchFs } from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { resolveContainedProjectPath } from "./project-containment";
 import { pathToFileURL } from "node:url";
 import { createMacApplicationMenuTemplate } from "./application-menu";
 import { configureAppIdentity, getAppIconPath } from "./app-shell";
 import { AiConnectionManager } from "./ai-connection";
 import { ClaudeCodeAgentManager } from "./claude-code-agent";
+import { AssistantEngineRouter } from "./assistant-engines";
 import { registerAppStatusIpc } from "./app-status-ipc";
 import { getProductVersion } from "./app-version";
 import { startAutoUpdates } from "./auto-updates";
@@ -44,6 +47,7 @@ import {
 } from "./display-overlay";
 import {
   chooseBaseDirectory as showBaseDirectoryDialog,
+  chooseExportPath as showExportPathDialog,
   chooseExistingProjectFolder as showExistingProjectFolderDialog,
   importMediaFiles as showImportMediaDialog,
   importMediaFromPaths
@@ -52,16 +56,25 @@ import {
   convertWebmAudioToWav,
   killActiveFfmpegProcesses,
   probeMediaDurationMs,
+  probeMediaSize,
   remuxWebm
 } from "./ffmpeg";
+import { BrandKitStore } from "./brand-kit";
+import { checkRedactionEdges, trackRedaction } from "./redaction-tracking";
+import type { RedactionExposure, RedactionSourceInput } from "./redaction-tracking";
+import type { BrandKitFileKind, BrandKitView } from "../shared/brand-kit";
 import { exportEditorVideo } from "./editor-export";
 import { ExportJobRegistry } from "./export-jobs";
+import { ExportTargets } from "./export-targets";
 import { GeminiAgentManager } from "./gemini-agent";
 import { MusicGenerationManager } from "./music-generation";
 import { generateLyria } from "./music-lyria";
 import { ProviderKeysManager } from "./provider-keys";
 import {
   assertExportVideoRequest,
+  assertAssistantEngine,
+  assertAssistantRestoreRequest,
+  assertAssistantSendRequest,
   assertClaudeChatSendRequest,
   assertGeminiChatSendRequest,
   assertMusicGenerateRequest,
@@ -76,8 +89,25 @@ import { registerMediaProtocol as registerCustomMediaProtocol } from "./media-pr
 import { ProjectLibrary } from "./project-library";
 import { assertProjectDeletionTarget } from "./project-deletion";
 import { setEditorSessionState, undoAgentEdit } from "./editor-document-store";
-import { writeJsonFileAtomic } from "./project-file";
+import { readProjectFile, writeJsonFileAtomic } from "./project-file";
+import { findTimelineAudibleRanges } from "./timeline-silence";
+import {
+  createDefaultEditorState,
+  isAudioLevels,
+  isRedaction,
+  isTimelineSegment,
+  isValidMusicDucking,
+  isValidVoiceCleanup,
+  parseCubeLut
+} from "../shared/editor-domain";
+import { measureVoiceLoudness, renderCleanupPreview } from "./audio-cleanup";
+import type { AudioCleanupInput } from "./audio-cleanup";
+import type { ColorLut, MusicDucking, Redaction, RedactionKeyframe, VoiceCleanup } from "../shared/editor-domain";
+import type { TimelineSegment } from "../shared/editor-domain";
+import type { TimelineAudibility } from "./timeline-silence";
 import { createMediaUrl, ProjectStore } from "./project-store";
+import { getSpeakerNotesBounds } from "./speaker-notes-window";
+import { PointerRecorder, readPointerRecording, startUiohookInput, writePointerRecording } from "./pointer-recorder";
 import {
   isMacAppStoreBuild,
   SecurityScopedResourceManager
@@ -85,12 +115,15 @@ import {
 import type {
   AiConnectionStatus,
   AiProvider,
+  AssistantEngine,
+  AssistantEngineStatus,
   ConfigureAiProviderRequest,
   CreateProjectRequest,
   DesktopPermissionStatus,
   EditorProjectStateFile,
   EditorProjectStateView,
   EditorSessionStateRequest,
+  ExportSaveTarget,
   ExportVideoRequest,
   ExportVideoResult,
   FailRecordingRequest,
@@ -117,6 +150,7 @@ import type {
   UpdateProviderKeysRequest,
   WriteChunkRequest
 } from "../shared/types";
+import { exportVideoFormats } from "../shared/types";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -151,6 +185,19 @@ const projectStore = new ProjectStore({
 const sourceCache = new Map<string, Electron.DesktopCapturerSource>();
 const importedMediaCache = new Map<string, string>();
 const exportJobs = new ExportJobRegistry();
+// Exports land in Videos/Open Video Craft unless the user picks a place.
+const exportTargets = new ExportTargets(() => path.join(getDefaultExportParent(), "Open Video Craft"));
+
+function getDefaultExportParent(): string {
+  for (const name of ["videos", "documents", "home"] as const) {
+    try {
+      return app.getPath(name);
+    } catch {
+      // Some Linux desktops have no XDG videos folder; fall through.
+    }
+  }
+  return app.getPath("userData");
+}
 // Base directories the user explicitly granted through the folder picker. A
 // project can only be created under one of these, so a compromised renderer
 // can't smuggle an arbitrary write path into projects:create.
@@ -161,18 +208,25 @@ const maxRecordingChunkBytes = 256 * 1024 * 1024;
 let selectedDisplaySource: Electron.DesktopCapturerSource | null = null;
 let mainWindow: BrowserWindow | null = null;
 let recorderWindow: BrowserWindow | null = null;
+let speakerNotesWindow: BrowserWindow | null = null;
+/** The pointer beside the screen recording in progress (pointer.json). */
+let pointerRecording: { projectId: string; rootPath: string; recorder: PointerRecorder } | null = null;
+/** The window that opened the notes, told when they close from their own button. */
+let speakerNotesOwner: Electron.WebContents | null = null;
 let activeRecordingProjectId: string | null = null;
 let displayOverlayWindows: BrowserWindow[] = [];
 let activeDisplayOverlaySourceId: string | null = null;
 let activeDisplayOverlayDisplayId: string | null = null;
 let permissionGuideWindow: BrowserWindow | null = null;
 let projectLibrary: ProjectLibrary | null = null;
+let brandKitStore: BrandKitStore | null = null;
 let securityScopedResources: SecurityScopedResourceManager | null = null;
 let aiConnectionManager: AiConnectionManager | null = null;
 let providerKeysManager: ProviderKeysManager | null = null;
 let musicGenerationManager: MusicGenerationManager | null = null;
 let geminiAgentManager: GeminiAgentManager | null = null;
 let claudeCodeAgentManager: ClaudeCodeAgentManager | null = null;
+let assistantEngineRouter: AssistantEngineRouter | null = null;
 const sttJobs = new Map<string, AbortController>();
 const lyriaJobs = new Map<string, AbortController>();
 let editorStateWatcher: ReturnType<typeof watchFs> | null = null;
@@ -194,13 +248,25 @@ const displayOverlayBorderColor = "rgba(52, 211, 153, 0.55)";
 const recorderWindowSize = {
   expanded: {
     width: 460,
-    height: 560
+    height: 620
   },
   compact: {
     width: 340,
     height: 86
   }
 };
+
+function getBrandKitStore(): BrandKitStore {
+  brandKitStore ??= new BrandKitStore(app.getPath("userData"), {
+    size: probeMediaSize,
+    durationMs: probeMediaDurationMs
+  });
+  return brandKitStore;
+}
+
+function isBrandKitFileKind(value: unknown): value is BrandKitFileKind {
+  return value === "logo" || value === "intro" || value === "outro";
+}
 
 function getProjectLibrary(): ProjectLibrary {
   projectLibrary ??= new ProjectLibrary(path.join(app.getPath("userData"), "projects.json"));
@@ -287,6 +353,37 @@ function getClaudeCodeAgentManager(): ClaudeCodeAgentManager {
     }
   });
   return claudeCodeAgentManager;
+}
+
+function getAssistantEngineRouter(): AssistantEngineRouter {
+  assistantEngineRouter ??= new AssistantEngineRouter({
+    userDataPath: app.getPath("userData"),
+    electronExecutable: process.execPath,
+    serverEntrypoint: path.join(__dirname, "../mcp/server.js"),
+    resolveProject: (projectId) => {
+      try {
+        const project = projectStore.getProject(projectId);
+        return { rootPath: project.rootPath, name: project.name };
+      } catch {
+        return null;
+      }
+    },
+    getClaudeManager: getClaudeCodeAgentManager,
+    getGeminiManager: getGeminiAgentManager,
+    getGeminiKey: () => getProviderKeysManager().getGeminiKey(),
+    getOpenAiKey: () => getProviderKeysManager().getOpenAiKey(),
+    onUpdate: (engine, event) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send("assistant:chat-update", { ...event, engine });
+      }
+    },
+    requestEditorFlush: () => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send("editor:flush-request");
+      }
+    }
+  });
+  return assistantEngineRouter;
 }
 
 function getMusicGenerationManager(): MusicGenerationManager {
@@ -452,6 +549,7 @@ async function createRecorderWindow(): Promise<void> {
     }
   });
   recorderWindow.webContents.on("render-process-gone", () => {
+    discardPointerRecording();
     const crashedProjectId = activeRecordingProjectId;
     activeRecordingProjectId = null;
     recorderCloseRequested = false;
@@ -476,6 +574,8 @@ async function createRecorderWindow(): Promise<void> {
     }
     recorderWindow = null;
     void closeDisplayOverlay();
+    void setSpeakerNotesOpen(false);
+    discardPointerRecording();
   });
   attachDevToolsShortcuts(recorderWindow);
 
@@ -489,9 +589,104 @@ async function createRecorderWindow(): Promise<void> {
   }
 }
 
+/**
+ * Opens or closes the floating speaker notes. The window is content-protected,
+ * so screen capture skips it (Windows 10 2004+ excludes it from capture; macOS
+ * marks it as not shareable): the speaker sees it, the recording does not. It
+ * is opaque on purpose, because macOS draws a transparent protected window as
+ * solid black.
+ */
+async function setSpeakerNotesOpen(open: boolean, owner?: Electron.WebContents): Promise<boolean> {
+  if (owner) speakerNotesOwner = owner;
+  const current = speakerNotesWindow && !speakerNotesWindow.isDestroyed() ? speakerNotesWindow : null;
+  if (!open) {
+    current?.close();
+    return false;
+  }
+  if (current) {
+    current.showInactive();
+    return true;
+  }
+
+  const anchor = recorderWindow && !recorderWindow.isDestroyed() ? recorderWindow.getBounds() : null;
+  const display = anchor ? electronScreen.getDisplayMatching(anchor) : electronScreen.getPrimaryDisplay();
+  const window = new BrowserWindow({
+    ...getSpeakerNotesBounds(display.workArea),
+    minWidth: 200,
+    minHeight: 140,
+    show: false,
+    frame: false,
+    resizable: true,
+    fullscreenable: false,
+    maximizable: false,
+    minimizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    title: "Speaker notes",
+    icon: getAppIconPath(),
+    backgroundColor: "#141416",
+    webPreferences: {
+      preload: path.join(__dirname, "../preload/preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  speakerNotesWindow = window;
+  window.setContentProtection(true);
+  window.setAlwaysOnTop(true, "screen-saver");
+  window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  window.once("ready-to-show", () => {
+    if (!window.isDestroyed()) window.showInactive();
+  });
+  window.on("closed", () => {
+    if (speakerNotesWindow === window) speakerNotesWindow = null;
+    const notify = speakerNotesOwner && !speakerNotesOwner.isDestroyed()
+      ? speakerNotesOwner
+      : recorderWindow && !recorderWindow.isDestroyed() ? recorderWindow.webContents : null;
+    notify?.send("speaker-notes:closed");
+  });
+  attachDevToolsShortcuts(window);
+  await loadRendererView(window, "notes");
+  if (!window.isDestroyed() && !window.isVisible()) window.showInactive();
+  return !window.isDestroyed();
+}
+
+/** Stops recording the pointer without saving it (a failed or discarded recording). */
+function discardPointerRecording(projectId?: string): void {
+  if (!pointerRecording || (projectId && pointerRecording.projectId !== projectId)) return;
+  pointerRecording.recorder.stop();
+  pointerRecording = null;
+}
+
+/** Saves pointer.json beside a finished recording. A failed save only loses the pointer data. */
+async function finishPointerRecording(projectId: string): Promise<void> {
+  if (!pointerRecording || pointerRecording.projectId !== projectId) return;
+  const { rootPath, recorder } = pointerRecording;
+  pointerRecording = null;
+  await writePointerRecording(rootPath, recorder.stop()).catch(() => undefined);
+}
+
+function startPointerRecording(projectId: string, captureShortcuts: boolean): void {
+  discardPointerRecording();
+  const project = projectStore.getProject(projectId);
+  // A whole screen maps the pointer onto the video; a window recording keeps click times only.
+  const bounds = project.source?.kind === "screen"
+    ? (electronScreen.getAllDisplays().find((display) => String(display.id) === project.source?.displayId) ??
+      electronScreen.getPrimaryDisplay()).bounds
+    : null;
+  const recorder = new PointerRecorder({
+    bounds,
+    getCursor: () => electronScreen.getCursorScreenPoint(),
+    captureShortcuts,
+    startInputHook: startUiohookInput
+  });
+  recorder.start();
+  pointerRecording = { projectId, rootPath: project.rootPath, recorder };
+}
+
 async function loadRendererView(
   window: BrowserWindow,
-  view: "main" | "controller" | "editor" | "permission-guide",
+  view: "main" | "controller" | "editor" | "permission-guide" | "notes",
   params: Record<string, string> = {}
 ): Promise<void> {
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -911,7 +1106,9 @@ function registerIpc(): void {
     (_event, provider: ProviderKeyId): Promise<string | null> => {
       assertProviderKeyId(provider);
       const keys = getProviderKeysManager();
-      return provider === "cohere" ? keys.getCohereKey() : keys.getGeminiKey();
+      return provider === "cohere"
+        ? keys.getCohereKey()
+        : provider === "openai" ? keys.getOpenAiKey() : keys.getGeminiKey();
     }
   );
   ipcMain.handle(
@@ -1076,6 +1273,42 @@ function registerIpc(): void {
     if (typeof projectId !== "string") return false;
     getClaudeCodeAgentManager().reset(projectId);
     return true;
+  });
+
+  const assistantTarget = (value: unknown): { engine: AssistantEngine; projectId: string } => {
+    const request = value as { engine?: unknown; projectId?: unknown } | null;
+    assertAssistantEngine(request?.engine);
+    if (typeof request?.projectId !== "string" || request.projectId.length === 0 || request.projectId.length > 128) {
+      throw new Error("Invalid project.");
+    }
+    return { engine: request.engine, projectId: request.projectId };
+  };
+  ipcMain.handle("assistant:engine-statuses", (): Promise<AssistantEngineStatus[]> =>
+    getAssistantEngineRouter().getStatuses()
+  );
+  ipcMain.handle("assistant:chat-send", (_event, request: unknown): Promise<GeminiChatMessage[]> => {
+    assertAssistantSendRequest(request);
+    return getAssistantEngineRouter().engine(request.engine).send({
+      projectId: request.projectId,
+      message: request.message
+    });
+  });
+  ipcMain.handle("assistant:chat-history", (_event, request: unknown): GeminiChatMessage[] => {
+    const { engine, projectId } = assistantTarget(request);
+    return getAssistantEngineRouter().engine(engine).getHistory(projectId);
+  });
+  ipcMain.handle("assistant:chat-cancel", (_event, request: unknown): boolean => {
+    const { engine, projectId } = assistantTarget(request);
+    return getAssistantEngineRouter().engine(engine).cancel(projectId);
+  });
+  ipcMain.handle("assistant:chat-reset", (_event, request: unknown): boolean => {
+    const { engine, projectId } = assistantTarget(request);
+    getAssistantEngineRouter().engine(engine).reset(projectId);
+    return true;
+  });
+  ipcMain.handle("assistant:chat-restore", (_event, request: unknown): GeminiChatMessage[] => {
+    assertAssistantRestoreRequest(request);
+    return getAssistantEngineRouter().engine(request.engine).restore(request.projectId, request.messages);
   });
 
   ipcMain.handle(
@@ -1249,6 +1482,10 @@ function registerIpc(): void {
     return true;
   });
 
+  ipcMain.handle("windows:set-speaker-notes", (event, open: unknown): Promise<boolean> =>
+    setSpeakerNotesOpen(open === true, event.sender)
+  );
+
   ipcMain.handle("windows:open-editor", async (_event, projectId?: string | null): Promise<boolean> => {
     await openEditorWindow(projectId);
     finishRequestedRecorderClose();
@@ -1267,6 +1504,63 @@ function registerIpc(): void {
     window.show();
     window.focus();
     return true;
+  });
+
+  ipcMain.handle("brand-kit:get", (): Promise<BrandKitView> => getBrandKitStore().getView());
+
+  ipcMain.handle("brand-kit:update", (_event, patch: unknown): Promise<BrandKitView> =>
+    getBrandKitStore().update(patch));
+
+  ipcMain.handle("brand-kit:choose-file", async (_event, kind: unknown): Promise<BrandKitView | null> => {
+    if (!isBrandKitFileKind(kind)) throw new Error("Unknown brand kit file.");
+    const options: Electron.OpenDialogOptions = {
+      title: kind === "logo" ? "Choose your logo" : kind === "intro" ? "Choose an intro clip" : "Choose an outro clip",
+      properties: ["openFile"],
+      filters: kind === "logo"
+        ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }]
+        : [{ name: "Videos", extensions: ["mp4", "mov", "mkv", "webm", "avi"] }]
+    };
+    const parent = getDialogParentWindow();
+    const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return getBrandKitStore().setFile(kind, result.filePaths[0]);
+  });
+
+  ipcMain.handle("brand-kit:clear-file", (_event, kind: unknown): Promise<BrandKitView> => {
+    if (!isBrandKitFileKind(kind)) throw new Error("Unknown brand kit file.");
+    return getBrandKitStore().clearFile(kind);
+  });
+
+  // Hands the kit's own files to the editor as ordinary imports.
+  ipcMain.handle(
+    "brand-kit:import",
+    async (_event, kinds: unknown): Promise<Partial<Record<BrandKitFileKind, ImportedMediaFile>>> => {
+      if (!Array.isArray(kinds) || !kinds.every(isBrandKitFileKind)) throw new Error("Unknown brand kit files.");
+      const imported: Partial<Record<BrandKitFileKind, ImportedMediaFile>> = {};
+      const kit = await getBrandKitStore().get();
+      for (const kind of new Set(kinds)) {
+        const filePath = await getBrandKitStore().resolveFile(kind);
+        if (!filePath) continue;
+        const [file] = await importMediaFromPaths(
+          [filePath],
+          (id, resolvedPath) => importedMediaCache.set(id, resolvedPath),
+          getDialogParentWindow()
+        );
+        // Show the name the file had when it was chosen, not the stored copy's.
+        if (file) imported[kind] = { ...file, name: kit[kind]?.fileName ?? file.name };
+      }
+      return imported;
+    }
+  );
+
+  // The pointer, clicks and shortcuts recorded beside the screen, if any.
+  ipcMain.handle("editor:get-pointer-recording", async (_event, projectId: unknown) => {
+    if (typeof projectId !== "string") return null;
+    try {
+      return await readPointerRecording(projectStore.getProject(projectId).rootPath);
+    } catch {
+      return null;
+    }
   });
 
   ipcMain.handle("editor:import-media", async (): Promise<ImportedMediaFile[]> => {
@@ -1294,6 +1588,172 @@ function registerIpc(): void {
 
   ipcMain.handle("editor:remove-imported-media", (_event, importId: string): boolean => {
     return importedMediaCache.delete(importId);
+  });
+
+  // Clean up: where the saved timeline has sound, so the panel can find pauses.
+  // It reads the timeline as it is now, so nothing has to be saved first.
+  ipcMain.handle("editor:find-audible-ranges", async (_event, request: unknown): Promise<TimelineAudibility> => {
+    const input = request as Partial<{
+      projectId: string;
+      timelineSegments: unknown[];
+      audioLevels: unknown;
+      backgroundAudioIds: unknown[];
+    }> | null;
+    if (
+      !input || typeof input.projectId !== "string" ||
+      !Array.isArray(input.timelineSegments) || input.timelineSegments.length > 5000 ||
+      !input.timelineSegments.every(isTimelineSegment) ||
+      !isAudioLevels(input.audioLevels) ||
+      !Array.isArray(input.backgroundAudioIds) ||
+      !input.backgroundAudioIds.every((id) => typeof id === "string")
+    ) {
+      throw new Error("Invalid clean up request.");
+    }
+    const project = projectStore.getProject(input.projectId);
+    const saved = await projectStore.readEditorState(input.projectId);
+    return findTimelineAudibleRanges({
+      rootPath: project.rootPath,
+      project: await readProjectFile(project.rootPath),
+      document: {
+        imports: saved?.imports ?? [],
+        state: {
+          timelineSegments: input.timelineSegments as TimelineSegment[],
+          audioLevels: input.audioLevels,
+          backgroundAudioIds: input.backgroundAudioIds as string[]
+        }
+      },
+      resolveUnsavedImport: (itemId) => importedMediaCache.get(itemId) ?? null
+    });
+  });
+
+  async function readRedactionRequest(request: unknown): Promise<{
+    input: RedactionSourceInput;
+    redactions: Redaction[];
+  }> {
+    const value = request as Partial<{ projectId: string; timelineSegments: unknown[]; redactions: unknown[] }> | null;
+    if (
+      !value || typeof value.projectId !== "string" ||
+      !Array.isArray(value.timelineSegments) || value.timelineSegments.length > 5000 ||
+      !value.timelineSegments.every(isTimelineSegment) ||
+      !Array.isArray(value.redactions) || value.redactions.length > 200 ||
+      !value.redactions.every(isRedaction)
+    ) {
+      throw new Error("Invalid hidden area request.");
+    }
+    const project = projectStore.getProject(value.projectId);
+    const saved = await projectStore.readEditorState(value.projectId);
+    return {
+      input: {
+        rootPath: project.rootPath,
+        project: await readProjectFile(project.rootPath),
+        document: { imports: saved?.imports ?? [], state: { timelineSegments: value.timelineSegments as TimelineSegment[] } },
+        resolveUnsavedImport: (itemId) => importedMediaCache.get(itemId) ?? null
+      },
+      redactions: value.redactions as Redaction[]
+    };
+  }
+
+  ipcMain.handle("editor:track-redaction", async (_event, request: unknown): Promise<RedactionKeyframe[]> => {
+    const { input, redactions } = await readRedactionRequest(request);
+    if (redactions.length !== 1) throw new Error("Follow one hidden area at a time.");
+    return trackRedaction(input, redactions[0]);
+  });
+
+  /** The saved project with the editor's current, unsaved sound settings on top. */
+  async function readAudioCleanupRequest(request: unknown): Promise<AudioCleanupInput & { time: number }> {
+    const value = request as Partial<{
+      projectId: string;
+      timelineSegments: unknown[];
+      audioLevels: unknown;
+      masterVolume: unknown;
+      backgroundAudioIds: unknown[];
+      voiceCleanup: unknown;
+      musicDucking: unknown;
+      time: unknown;
+    }> | null;
+    if (
+      !value || typeof value.projectId !== "string" ||
+      !Array.isArray(value.timelineSegments) || value.timelineSegments.length > 5000 ||
+      !value.timelineSegments.every(isTimelineSegment) ||
+      !isAudioLevels(value.audioLevels) ||
+      typeof value.masterVolume !== "number" || !Number.isFinite(value.masterVolume) ||
+      !Array.isArray(value.backgroundAudioIds) || !value.backgroundAudioIds.every((id) => typeof id === "string") ||
+      (value.voiceCleanup != null && !isValidVoiceCleanup(value.voiceCleanup)) ||
+      (value.musicDucking != null && !isValidMusicDucking(value.musicDucking)) ||
+      (value.time !== undefined && (typeof value.time !== "number" || !Number.isFinite(value.time)))
+    ) {
+      throw new Error("Invalid clean up audio request.");
+    }
+    const project = projectStore.getProject(value.projectId);
+    const saved = await projectStore.readEditorState(value.projectId);
+    return {
+      rootPath: project.rootPath,
+      project: await readProjectFile(project.rootPath),
+      document: {
+        ...(saved ?? { imports: [] }),
+        imports: saved?.imports ?? [],
+        state: {
+          ...(saved?.state ?? createDefaultEditorState()),
+          timelineSegments: value.timelineSegments as TimelineSegment[],
+          audioLevels: value.audioLevels,
+          masterVolume: value.masterVolume,
+          backgroundAudioIds: value.backgroundAudioIds as string[],
+          voiceCleanup: (value.voiceCleanup ?? undefined) as VoiceCleanup | undefined,
+          musicDucking: (value.musicDucking ?? undefined) as MusicDucking | undefined
+        }
+      } as EditorProjectStateFile,
+      time: (value.time as number | undefined) ?? 0
+    };
+  }
+
+  // Colour: .cube LUTs are copied into the project's luts folder.
+  ipcMain.handle("editor:import-lut", async (_event, projectId: unknown): Promise<ColorLut | null> => {
+    if (typeof projectId !== "string") throw new Error("Invalid LUT import.");
+    const project = projectStore.getProject(projectId);
+    const options: Electron.OpenDialogOptions = {
+      title: "Choose a .cube LUT",
+      properties: ["openFile"],
+      filters: [{ name: "3D LUT", extensions: ["cube"] }]
+    };
+    const parent = getDialogParentWindow();
+    const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const source = result.filePaths[0];
+    const stats = await fs.stat(source);
+    if (stats.size > 20 * 1024 * 1024) throw new Error("That .cube file is too big (over 20 MB).");
+    const lut = parseCubeLut(await fs.readFile(source, "utf8"));
+    const id = `lut-${randomUUID()}`;
+    const relativePath = `luts/${id}.cube`;
+    await fs.mkdir(path.join(project.rootPath, "luts"), { recursive: true });
+    await fs.copyFile(source, resolveContainedProjectPath(project.rootPath, relativePath));
+    const name = path.basename(source).replace(/\.cube$/i, "");
+    return { id, name: lut.title?.trim() || name, relativePath, size: lut.size };
+  });
+
+  ipcMain.handle("editor:read-lut", async (_event, request: unknown): Promise<string> => {
+    const value = request as Partial<{ projectId: string; relativePath: string }> | null;
+    if (!value || typeof value.projectId !== "string" || typeof value.relativePath !== "string" || !/^luts\/[\w.-]+\.cube$/.test(value.relativePath)) {
+      throw new Error("Invalid LUT request.");
+    }
+    const project = projectStore.getProject(value.projectId);
+    return fs.readFile(resolveContainedProjectPath(project.rootPath, value.relativePath), "utf8");
+  });
+
+  ipcMain.handle("editor:measure-voice-loudness", async (_event, request: unknown): Promise<number | null> => {
+    return measureVoiceLoudness(await readAudioCleanupRequest(request));
+  });
+
+  ipcMain.handle("editor:preview-audio-cleanup", async (_event, request: unknown) => {
+    return renderCleanupPreview(await readAudioCleanupRequest(request));
+  });
+
+  ipcMain.handle("editor:check-redactions", async (_event, request: unknown): Promise<RedactionExposure[]> => {
+    const { input, redactions } = await readRedactionRequest(request);
+    const exposures: RedactionExposure[] = [];
+    for (const redaction of redactions) {
+      if (redaction.enabled !== false) exposures.push(...await checkRedactionEdges(input, redaction));
+    }
+    return exposures;
   });
 
   ipcMain.handle(
@@ -1333,20 +1793,49 @@ function registerIpc(): void {
       });
       try {
         control.onProgress(0, "Preparing export…");
-        return await exportEditorVideo(request, {
+        const result = await exportEditorVideo(request, {
           projectStore,
           importedMediaCache,
           getDialogParentWindow,
           activateSecurityScopedResource: (resourcePath, bookmark) => {
             getSecurityScopedResources().activate(resourcePath, bookmark);
           },
-          control
+          control,
+          resolveOutputPath: (requested, format) => exportTargets.resolve(requested, format)
         });
+        if (result) exportTargets.rememberFinished(result.path);
+        return result;
       } finally {
         exportJobs.finish(jobId);
       }
     }
   );
+  ipcMain.handle("editor:export-default-target", (_event, name: unknown): ExportSaveTarget => {
+    return exportTargets.defaultTarget(typeof name === "string" ? name.slice(0, 512) : "");
+  });
+  ipcMain.handle(
+    "editor:choose-export-target",
+    async (_event, request: unknown): Promise<ExportSaveTarget | null> => {
+      const input = request as { name?: unknown; format?: unknown; directory?: unknown } | null;
+      const format = typeof input?.format === "string" && (exportVideoFormats as readonly string[]).includes(input.format)
+        ? input.format as ExportVideoRequest["format"]
+        : null;
+      if (!format) throw new Error("Invalid export target request.");
+      const chosen = await showExportPathDialog(getDialogParentWindow(), {
+        format,
+        name: typeof input?.name === "string" ? input.name.slice(0, 512) : "",
+        directory: typeof input?.directory === "string" && path.isAbsolute(input.directory) ? input.directory : undefined
+      }, (resourcePath, bookmark) => {
+        getSecurityScopedResources().activate(resourcePath, bookmark);
+      });
+      return chosen ? exportTargets.rememberChosen(chosen) : null;
+    }
+  );
+  ipcMain.handle("editor:reveal-export", (_event, filePath: unknown): boolean => {
+    if (!exportTargets.isFinished(filePath)) return false;
+    shell.showItemInFolder(filePath);
+    return true;
+  });
   ipcMain.handle("editor:cancel-export", (_event, jobId: unknown): boolean => {
     return isUuid(jobId) ? exportJobs.cancel(jobId) : false;
   });
@@ -1471,6 +1960,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("projects:discard", async (_event, projectId: string): Promise<boolean> => {
+    discardPointerRecording(projectId);
     const discarded = await projectStore.discardProject(projectId);
     if (activeRecordingProjectId === projectId) {
       activeRecordingProjectId = null;
@@ -1538,6 +2028,31 @@ function registerIpc(): void {
     }
   );
 
+  // The recorder reports when its recorders start, pause and resume, so pointer
+  // times line up with screen.webm. Stop and fail are handled below.
+  ipcMain.handle("recording:pointer", (_event, request: unknown): boolean => {
+    const value = request as { projectId?: unknown; action?: unknown; captureShortcuts?: unknown } | null;
+    if (!value || typeof value.projectId !== "string" || activeRecordingProjectId !== value.projectId) return false;
+    if (value.action === "start") {
+      startPointerRecording(value.projectId, value.captureShortcuts === true);
+      return true;
+    }
+    if (!pointerRecording || pointerRecording.projectId !== value.projectId) return false;
+    if (value.action === "pause") pointerRecording.recorder.pause();
+    else if (value.action === "resume") pointerRecording.recorder.resume();
+    else return false;
+    return true;
+  });
+
+  ipcMain.handle("recording:input-capture-support", (): boolean => {
+    try {
+      require.resolve("uiohook-napi");
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
   ipcMain.handle("recording:write-chunk", async (_event, request: WriteChunkRequest) => {
     const chunk = request?.chunk;
     if (!(chunk instanceof ArrayBuffer) || chunk.byteLength > maxRecordingChunkBytes) {
@@ -1549,6 +2064,7 @@ function registerIpc(): void {
   ipcMain.handle(
     "recording:stop",
     async (_event, request: StopRecordingRequest) => {
+      await finishPointerRecording(request.projectId);
       const project = await projectStore.stopRecording(request);
       activeRecordingProjectId = null;
       unregisterRecordingShortcut();
@@ -1561,6 +2077,7 @@ function registerIpc(): void {
   ipcMain.handle(
     "recording:fail",
     async (_event, request: FailRecordingRequest) => {
+      discardPointerRecording(request.projectId);
       const project = await projectStore.markFailed(request);
       if (activeRecordingProjectId === request.projectId) {
         activeRecordingProjectId = null;
@@ -1812,6 +2329,7 @@ app.on("will-quit", () => {
   killActiveSttProcesses();
   musicGenerationManager?.killActiveProcesses();
   claudeCodeAgentManager?.cancelAll();
+  assistantEngineRouter?.cancelAll();
   globalShortcut.unregisterAll();
   securityScopedResources?.stopAll();
 });

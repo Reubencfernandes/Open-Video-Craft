@@ -1,7 +1,14 @@
 /**
- * Background style catalog for the Style tool.
+ * Background style catalog for the Style tool, built from the shared list
+ * (shared/editor-domain/backgrounds.ts) that the export also uses.
  */
 import type { BackgroundStyle } from "./types";
+import {
+  backgroundLooks,
+  customBackgroundShade,
+  getGradientCss,
+  getShadeCss
+} from "../../shared/editor-domain/backgrounds";
 import sceneSkyline from "../assets/backgrounds/scene-skyline.jpg";
 import sceneCityscape from "../assets/backgrounds/scene-cityscape.jpg";
 import sceneCoast from "../assets/backgrounds/scene-coast.jpg";
@@ -12,25 +19,34 @@ import gradientDawn from "../assets/backgrounds/gradient-dawn.jpg";
 import gradientSilver from "../assets/backgrounds/gradient-silver.jpg";
 import gradientUltraviolet from "../assets/backgrounds/gradient-ultraviolet.jpg";
 
-function localScene(url: string, shade = "rgb(0 0 0 / 0.34)"): string {
-  return `linear-gradient(135deg, rgb(0 0 0 / 0.08), ${shade}), url("${url}")`;
+const fileUrls: Record<string, string> = {
+  "scene-skyline.jpg": sceneSkyline,
+  "scene-cityscape.jpg": sceneCityscape,
+  "scene-coast.jpg": sceneCoast,
+  "style-florals.jpg": styleFlorals,
+  "style-chrome.jpg": styleChrome,
+  "style-marble.jpg": styleMarble,
+  "gradient-dawn.jpg": gradientDawn,
+  "gradient-silver.jpg": gradientSilver,
+  "gradient-ultraviolet.jpg": gradientUltraviolet
+};
+
+/** A picture with its wash on top, as a CSS background-image value. */
+export function getPictureBackgroundCss(url: string, shade: [number, number] | null): string {
+  return shade ? `${getShadeCss(shade)}, url("${url}")` : `url("${url}")`;
+}
+
+export function getCustomBackgroundCss(url: string): string {
+  return getPictureBackgroundCss(url, customBackgroundShade);
 }
 
 // Single source of truth for the built-in composition backgrounds. The Style
 // panel swatches and the preview frame both render from this map, so the
 // thumbnail always shows exactly what gets applied.
-export const previewBackgrounds: Record<BackgroundStyle, string> = {
-  "real-world-1": localScene(sceneSkyline),
-  "real-world-2": localScene(sceneCityscape),
-  "real-world-3": localScene(sceneCoast),
-  "real-world-4": localScene(styleFlorals, "rgb(0 0 0 / 0.2)"),
-  "real-world-5": localScene(styleChrome, "rgb(0 0 0 / 0.2)"),
-  "real-world-6": localScene(styleMarble, "rgb(0 0 0 / 0.2)"),
-  "gradient-1": `url("${gradientDawn}")`,
-  "gradient-2": `url("${gradientSilver}")`,
-  "gradient-3": `url("${gradientUltraviolet}")`,
-  "animated-1": "linear-gradient(120deg, #22d3ee, #6d28d9, #db2777)",
-  "animated-2": "linear-gradient(120deg, #f59e0b, #ef4444, #7c3aed)",
-  "animated-3": "linear-gradient(120deg, #0ea5e9, #14b8a6, #1e3a8a)",
-  custom: ""
-};
+export const previewBackgrounds = Object.fromEntries([
+  ...Object.entries(backgroundLooks).map(([style, look]) => [
+    style,
+    look.kind === "image" ? getPictureBackgroundCss(fileUrls[look.file], look.shade) : getGradientCss(look.angle, look.colors)
+  ]),
+  ["custom", ""]
+]) as Record<BackgroundStyle, string>;

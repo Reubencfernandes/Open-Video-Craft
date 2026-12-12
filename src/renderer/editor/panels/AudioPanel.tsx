@@ -5,6 +5,8 @@ import { dbToLinearPercent, formatDb, maxVolumeDb, minVolumeDb, percentToSliderD
 import { RangeControl } from "../controls";
 import type { EditorMediaItem } from "../types";
 import { DbSlider } from "./DbSlider";
+import { AudioCleanupSection } from "./AudioCleanupSection";
+import type { ComponentProps } from "react";
 
 export type AudioLevel = { volume: number; muted: boolean };
 
@@ -21,9 +23,12 @@ export function AudioPanel(props: {
   onAddBackgroundMusic: () => void;
   onSelectItem: (itemId: string) => void;
   onSetAudioLevel: (itemId: string, patch: Partial<AudioLevel>) => void;
+  cleanup: ComponentProps<typeof AudioCleanupSection>;
 }) {
   return (
     <div className="grid min-h-0 content-start gap-4 overflow-auto">
+      <AudioCleanupSection {...props.cleanup} />
+      <span className="mt-1 truncate text-xs font-extrabold uppercase tracking-[0.05em] text-[#62748e]">Levels</span>
       <DbSlider
         label="Master volume"
         percent={props.masterVolume}

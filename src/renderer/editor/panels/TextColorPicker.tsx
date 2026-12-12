@@ -1,6 +1,6 @@
 import { ChevronDown, Pipette } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 
 type HsbColor = {
   hue: number;
@@ -33,7 +33,7 @@ export function TextColorPicker(props: {
         onClick={() => setOpen((current) => !current)}
       >
         <span
-          className="size-5 shrink-0 rounded-md border border-white/25 shadow-[0_2px_8px_rgb(0_0_0_/_0.3)]"
+          className="size-5 shrink-0 rounded-md border border-white/25"
           style={{ backgroundColor: props.color, opacity: props.opacity / 100 }}
         />
         <span className="min-w-0 flex-1 truncate font-mono text-xs uppercase text-white">
@@ -54,11 +54,11 @@ export function TextColorPicker(props: {
       >
         <div className="min-h-0">
           <div
-            className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-3 rounded-xl border border-white/[0.08] bg-[#202023] p-3 shadow-[0_16px_32px_rgb(0_0_0_/_0.28)]"
+            className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-3 gap-y-3 rounded-xl border border-white/[0.08] bg-[#202023] p-3"
             id="text-color-picker-controls"
           >
             <label
-              className="relative row-span-2 grid size-8 cursor-pointer place-items-center self-center rounded-lg bg-white/[0.055] text-neutral-300 transition hover:bg-white/10 hover:text-white focus-within:ring-2 focus-within:ring-[#ff4b73]/75"
+              className="relative row-span-2 grid size-8 cursor-pointer place-items-center self-center rounded-lg bg-white/[0.055] text-neutral-300 transition hover:bg-white/10 hover:text-white focus-within:outline focus-within:outline-2 focus-within:outline-white"
               title="Open system color picker"
             >
               <Pipette size={16} />
@@ -103,10 +103,34 @@ export function TextColorPicker(props: {
 
             <div className="col-span-2 grid grid-cols-[auto_repeat(4,minmax(0,1fr))] items-center gap-2 border-t border-white/[0.07] pt-2 text-[0.65rem] tabular-nums">
               <span className="font-semibold text-neutral-300">HSB</span>
-              <ColorMetric label="H" value={Math.round(hsb.hue)} />
-              <ColorMetric label="S" value={Math.round(hsb.saturation)} />
-              <ColorMetric label="B" value={Math.round(hsb.brightness)} />
-              <ColorMetric label="A" value={Math.round(props.opacity)} suffix="%" />
+              <ColorField
+                label="H"
+                ariaLabel="Hue"
+                value={Math.round(hsb.hue)}
+                max={360}
+                onCommit={(hue) => props.onColorChange(hsbToHex({ ...hsb, hue }))}
+              />
+              <ColorField
+                label="S"
+                ariaLabel="Saturation"
+                value={Math.round(hsb.saturation)}
+                max={100}
+                onCommit={(saturation) => props.onColorChange(hsbToHex({ ...hsb, saturation }))}
+              />
+              <ColorField
+                label="B"
+                ariaLabel="Brightness"
+                value={Math.round(hsb.brightness)}
+                max={100}
+                onCommit={(brightness) => props.onColorChange(hsbToHex({ ...hsb, brightness }))}
+              />
+              <ColorField
+                label="A"
+                ariaLabel="Opacity"
+                value={Math.round(props.opacity)}
+                max={100}
+                onCommit={props.onOpacityChange}
+              />
             </div>
           </div>
         </div>
@@ -115,12 +139,60 @@ export function TextColorPicker(props: {
   );
 }
 
-function ColorMetric(props: { label: string; value: number; suffix?: string }) {
+/**
+ * A number you can type into: Enter or leaving the field applies it, Escape
+ * drops the edit, and the arrow keys step by 1 (by 10 with Shift).
+ */
+function ColorField(props: {
+  label: string;
+  ariaLabel: string;
+  value: number;
+  max: number;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const clamp = (value: number) => Math.max(0, Math.min(props.max, Math.round(value)));
+
+  function commit(text: string) {
+    const parsed = Number.parseFloat(text.replace(/[^\d.-]/g, ""));
+    if (Number.isFinite(parsed) && clamp(parsed) !== props.value) props.onCommit(clamp(parsed));
+    setDraft(null);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commit(draft ?? String(props.value));
+    } else if (event.key === "Escape") {
+      if (draft !== null) {
+        event.stopPropagation();
+        setDraft(null);
+      }
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const base = draft === null ? props.value : Number.parseFloat(draft) || 0;
+      const step = (event.shiftKey ? 10 : 1) * (event.key === "ArrowUp" ? 1 : -1);
+      props.onCommit(clamp(base + step));
+      setDraft(null);
+    }
+  }
+
   return (
-    <span className="grid justify-items-center gap-0.5 text-neutral-100">
-      <span>{props.value}{props.suffix}</span>
+    <label className="grid min-w-0 justify-items-center gap-[3px] text-neutral-100">
+      <input
+        className="h-6 w-full max-w-12 rounded-md border border-white/[0.08] bg-white/[0.04] px-0.5 text-center text-[0.65rem] tabular-nums text-neutral-100 outline-none transition-colors focus:border-white/30 focus:bg-white/[0.07]"
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={props.ariaLabel}
+        value={draft ?? String(props.value)}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => { if (draft !== null) commit(draft); }}
+        onKeyDown={onKeyDown}
+      />
       <span className="text-[0.52rem] font-bold text-neutral-600">{props.label}</span>
-    </span>
+    </label>
   );
 }
 

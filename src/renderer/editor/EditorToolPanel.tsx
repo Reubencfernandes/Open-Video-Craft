@@ -7,9 +7,26 @@ import type {
   SttProviderId
 } from "../../shared/types";
 import type { AssistantEngine, GeminiChatMessage } from "../../shared/types";
+import { LayersSection, type LayersSectionProps } from "./panels/LayersSection";
 import type { MusicGenerationForm, MusicGenerationState } from "./useMusicGeneration";
 import { AssistantPanel, type ClaudeAvailability } from "./panels/AssistantPanel";
+import type { ArchivedChat } from "./panels/assistant/useChatArchive";
+import type { AssistantEngineReadinessMap } from "./useAssistantEngine";
 import { AudioPanel } from "./panels/AudioPanel";
+import type { AudioCleanupSection } from "./panels/AudioCleanupSection";
+import type { ColorSection } from "./panels/ColorSection";
+import type { SubtitleLanguagesProps } from "./panels/SubtitleLanguagesSection";
+import type { TranscriptViewProps } from "./panels/TranscriptView";
+import { CleanupPanel } from "./panels/CleanupPanel";
+import { MarkersPanel } from "./panels/MarkersPanel";
+import { BrandKitSection } from "./panels/BrandKitSection";
+import { HidePanel } from "./panels/HidePanel";
+import { CursorPanel, type CursorPanelProps } from "./panels/CursorPanel";
+import { AnimatePanel, type AnimatePanelProps } from "./panels/AnimatePanel";
+import { CanvasShapeSection, type CanvasShapeSectionProps } from "./panels/CanvasShapeSection";
+import { ShapesSection } from "./panels/ShapesSection";
+import type { ComponentProps } from "react";
+import type { EditorCleanup } from "./useEditorCleanup";
 import { LayoutPanel } from "./panels/LayoutPanel";
 import { MusicPanel } from "./panels/MusicPanel";
 import { SpeedPanel } from "./panels/SpeedPanel";
@@ -41,6 +58,20 @@ import type {
 
 export function EditorToolPanel(props: {
   activeTool: EditorTool;
+  cleanup: EditorCleanup;
+  onPreviewFrom: (time: number) => void;
+  markersPanel: ComponentProps<typeof MarkersPanel>;
+  brandSection: ComponentProps<typeof BrandKitSection>;
+  hidePanel: ComponentProps<typeof HidePanel>;
+  cursorPanel: CursorPanelProps;
+  animatePanel: AnimatePanelProps;
+  canvasSection: CanvasShapeSectionProps;
+  layersSection: LayersSectionProps;
+  audioCleanup: ComponentProps<typeof AudioCleanupSection>;
+  colorSection?: ComponentProps<typeof ColorSection>;
+  subtitleLanguages?: SubtitleLanguagesProps;
+  transcriptView?: TranscriptViewProps;
+  shapesSection: ComponentProps<typeof ShapesSection>;
   layoutMode: LayoutMode;
   screenScale: number;
   screenAspectRatio: ScreenAspectRatio;
@@ -76,6 +107,10 @@ export function EditorToolPanel(props: {
   assistantProjectId: string | null;
   assistantEngine: AssistantEngine;
   claudeAvailability: ClaudeAvailability;
+  assistantEngineStatuses: AssistantEngineReadinessMap;
+  assistantChats: ArchivedChat[];
+  onAssistantNewChat: () => void;
+  onAssistantOpenChat: (id: string) => void;
   onAssistantEngineChange: (engine: AssistantEngine) => void;
   assistantMessages: GeminiChatMessage[];
   assistantSending: boolean;
@@ -163,6 +198,7 @@ export function EditorToolPanel(props: {
           onCameraPositionChange={props.onCameraPositionChange}
           onCameraSizeChange={props.onCameraSizeChange}
           onCornerStyleChange={props.onCornerStyleChange}
+          header={<><CanvasShapeSection {...props.canvasSection} /><LayersSection {...props.layersSection} /></>}
         />
       ) : null}
 
@@ -175,6 +211,7 @@ export function EditorToolPanel(props: {
           onAddBackgroundMusic={props.onAddBackgroundMusic}
           onSelectItem={props.onSelectItem}
           onSetAudioLevel={props.onSetAudioLevel}
+          cleanup={props.audioCleanup}
         />
       ) : null}
 
@@ -189,6 +226,9 @@ export function EditorToolPanel(props: {
         />
       ) : null}
 
+      {props.activeTool === "cursor" ? <CursorPanel {...props.cursorPanel} /> : null}
+      {props.activeTool === "animate" ? <AnimatePanel {...props.animatePanel} /> : null}
+
       {props.activeTool === "speed" ? (
         <SpeedPanel
           selectedSpeedEffect={props.selectedSpeedEffect}
@@ -196,6 +236,13 @@ export function EditorToolPanel(props: {
           onUpdateSpeed={props.onUpdateSpeed}
           onRemoveSpeed={props.onRemoveSpeed}
         />
+      ) : null}
+
+      {props.activeTool === "markers" ? <MarkersPanel {...props.markersPanel} /> : null}
+      {props.activeTool === "hide" ? <HidePanel {...props.hidePanel} /> : null}
+
+      {props.activeTool === "cleanup" ? (
+        <CleanupPanel cleanup={props.cleanup} onPreview={props.onPreviewFrom} />
       ) : null}
 
       {props.activeTool === "transitions" ? (
@@ -213,6 +260,10 @@ export function EditorToolPanel(props: {
           projectId={props.assistantProjectId}
           engine={props.assistantEngine}
           claudeAvailability={props.claudeAvailability}
+          engineStatuses={props.assistantEngineStatuses}
+          chats={props.assistantChats}
+          onNewChat={props.onAssistantNewChat}
+          onOpenChat={props.onAssistantOpenChat}
           onEngineChange={props.onAssistantEngineChange}
           providerKeys={props.providerKeys}
           messages={props.assistantMessages}
@@ -262,6 +313,8 @@ export function EditorToolPanel(props: {
           onStyleChange={props.onSubtitleStyleChange}
           onUpdateSubtitle={props.onUpdateSubtitle}
           onSelectSubtitle={props.onSelectSubtitle}
+          languages={props.subtitleLanguages}
+          transcript={props.transcriptView}
         />
       ) : null}
 
@@ -274,6 +327,8 @@ export function EditorToolPanel(props: {
           onSelect={props.onSelectTextOverlay}
           onUpdate={props.onUpdateTextOverlay}
           onRemove={props.onRemoveTextOverlay}
+          header={<ShapesSection {...props.shapesSection} />}
+          shapeSelected={Boolean(props.shapesSection.selected)}
         />
       ) : null}
 
@@ -284,6 +339,8 @@ export function EditorToolPanel(props: {
           onCategoryChange={props.onBackgroundCategoryChange}
           onBackgroundStyleChange={props.onBackgroundStyleChange}
           onUploadCustomBackground={props.onUploadCustomBackground}
+          brand={props.brandSection}
+          color={props.colorSection}
         />
       ) : null}
     </div>

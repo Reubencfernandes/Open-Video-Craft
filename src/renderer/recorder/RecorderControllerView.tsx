@@ -1,10 +1,14 @@
 /**
- * Floating recorder UI: expanded and compact layouts, record/pause/stop
- * controls, system-audio and border toggles, and device pickers.
+ * Floating recorder UI, as on the Recorder, RecorderStates and RecorderWindow
+ * boards: expanded and minimized layouts, record/pause/stop controls, device
+ * toggles with clear on and off states, device pickers and a dark list for
+ * choosing what to record.
  */
 import {
+  Check,
   CheckCircle2,
-  CircleStop,
+  ChevronDown,
+  CircleAlert,
   FolderOpen,
   LoaderCircle,
   Mic,
@@ -13,18 +17,19 @@ import {
   MonitorUp,
   Pause,
   Play,
+  Square,
+  StickyNote,
   Video,
   VideoOff,
   Volume2,
   VolumeX,
   X
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { SourceSummary } from "../../shared/types";
 import appLogo from "../assets/app.png";
 import { cx } from "../classNames";
-import { FloatingDeviceControl } from "./FloatingDeviceControl";
-import { PixelTimer } from "./PixelTimer";
 import {
   cameraQualities,
   cameraQualityPresets,
@@ -33,10 +38,11 @@ import {
   type CameraQuality,
   type ScreenQuality
 } from "./quality";
+import { cameraBackgroundModes, type CameraBackgroundMode } from "./camera-background";
 import { truncateLabel } from "./recorder-utils";
 import type { DeviceOption, FloatingState } from "./types";
 
-export function RecorderControllerView(props: {
+type RecorderViewProps = {
   compact: boolean;
   state: FloatingState;
   countdown: number;
@@ -75,7 +81,30 @@ export function RecorderControllerView(props: {
   onSourceChange: (sourceId: string) => void;
   onScreenQualityChange: (quality: ScreenQuality) => void;
   onCameraQualityChange: (quality: CameraQuality) => void;
-}) {
+  /** Blur or replace what is behind you on camera. */
+  cameraBackground?: CameraBackgroundControl;
+  /** The floating notes that screen capture skips. */
+  speakerNotes?: { open: boolean; onToggle: () => void };
+  /** Shown only when key combos can be recorded at all; off by default. */
+  shortcuts?: { on: boolean; onToggle: () => void };
+};
+
+export type CameraBackgroundControl = {
+  mode: CameraBackgroundMode;
+  caption: string;
+  tone: "normal" | "error";
+  available: boolean;
+  hasImage: boolean;
+  onChange: (mode: CameraBackgroundMode) => void;
+  onChooseImage: (file: File) => void;
+};
+
+const cameraBackgroundLabels: Record<CameraBackgroundMode, string> = { none: "None", blur: "Blur", image: "Image" };
+
+/** The recording red used across the recorder: dot, Done and Stop. */
+const recordingRed = "bg-[#ff3b3b]";
+
+export function RecorderControllerView(props: RecorderViewProps) {
   if (props.compact) {
     return <CompactRecorderView {...props} />;
   }
@@ -83,54 +112,52 @@ export function RecorderControllerView(props: {
   return <ExpandedRecorderView {...props} />;
 }
 
-function CompactRecorderView(props: Parameters<typeof RecorderControllerView>[0]) {
+function CompactRecorderView(props: RecorderViewProps) {
   const isRecordingActive = props.state === "recording" || props.state === "paused";
+  const label = props.state === "paused"
+    ? `Paused · ${formatElapsedTime(props.elapsedMs)}`
+    : props.state === "recording"
+      ? `Recording · ${formatElapsedTime(props.elapsedMs)}`
+      : "Ready";
 
   return (
     <main className="grid size-full place-items-center bg-transparent">
       <div className="inline-flex h-full w-full items-center justify-between gap-3 rounded-full bg-[#0b0b0d]/95 py-0 pl-4 pr-2 font-bold text-white shadow-[0_18px_50px_rgb(0_0_0_/_0.48)] backdrop-blur-xl [-webkit-app-region:drag]">
         <button
-          className="inline-flex min-w-0 flex-1 items-center gap-3 border-0 bg-transparent font-bold text-white [-webkit-app-region:no-drag]"
+          className="inline-flex min-w-0 flex-1 items-center gap-3 border-0 bg-transparent text-[13px] font-bold text-white [-webkit-app-region:no-drag]"
           type="button"
           onClick={() => props.onSetCompactMode(false)}
           aria-label="Restore recorder"
           title={isRecordingActive ? undefined : "Restore recorder"}
         >
+          {/* The dot stays red while a take is open, paused or not. */}
           <span
             className={cx(
-              "size-3.5 flex-none rounded-full bg-neutral-500 transition-colors duration-300",
-              (props.state === "recording" || props.state === "paused") &&
-                "recorder-recording-dot bg-[#ff3b9d] shadow-[0_0_0_4px_rgb(255_59_157_/_0.16)]"
+              "size-2.5 flex-none rounded-full bg-neutral-500 transition-colors duration-300",
+              isRecordingActive && recordingRed,
+              props.state === "recording" && "recorder-recording-dot"
             )}
           />
-          <span className="truncate">
-            {props.state === "paused"
-              ? "Paused"
-              : props.state === "recording"
-                ? "Recording"
-                : "Ready"}
-          </span>
+          <span className="truncate tabular-nums">{label}</span>
         </button>
 
         {isRecordingActive ? (
           <div className="inline-flex flex-none items-center gap-1.5 [-webkit-app-region:no-drag]">
             <button
-              className="grid size-9 place-items-center rounded-full border-0 bg-white/[0.08] text-white transition-[transform,background-color] duration-200 hover:scale-105 hover:bg-white/[0.14] active:scale-95"
+              className="grid size-9 place-items-center rounded-full border-0 bg-white/[0.08] text-white transition-colors duration-200 hover:bg-white/[0.14]"
               type="button"
-              onClick={
-                props.state === "paused" ? props.onResumeRecording : props.onPauseRecording
-              }
+              onClick={props.state === "paused" ? props.onResumeRecording : props.onPauseRecording}
               aria-label={props.state === "paused" ? "Resume recording" : "Pause recording"}
             >
-              {props.state === "paused" ? <Play size={17} /> : <Pause size={17} />}
+              {props.state === "paused" ? <Play size={16} fill="currentColor" /> : <Pause size={16} fill="currentColor" />}
             </button>
             <button
-              className="grid size-9 place-items-center rounded-full border-0 bg-[#ff3b9d] text-white transition-[transform,background-color] duration-200 hover:scale-105 hover:bg-[#ff58aa] active:scale-95"
+              className={cx("grid size-9 place-items-center rounded-full border-0 text-white transition-colors duration-200 hover:bg-[#ff5252]", recordingRed)}
               type="button"
               onClick={props.onStopRecording}
               aria-label="Stop recording"
             >
-              <CircleStop size={18} />
+              <Square size={13} fill="currentColor" />
             </button>
           </div>
         ) : null}
@@ -139,13 +166,11 @@ function CompactRecorderView(props: Parameters<typeof RecorderControllerView>[0]
   );
 }
 
-function ExpandedRecorderView(props: Parameters<typeof RecorderControllerView>[0]) {
+function ExpandedRecorderView(props: RecorderViewProps) {
   const isRecordingActive = props.state === "recording" || props.state === "paused";
-  const dockCameraRecordingControls =
-    isRecordingActive && props.cameraPreviewStream !== null;
-  const systemAudioLabel = props.systemAudioEnabled
-    ? "System audio on"
-    : "System audio off";
+  const dockCameraRecordingControls = isRecordingActive && props.cameraPreviewStream !== null;
+  const showMicPicker = props.micEnabled && props.microphones.length > 1;
+  const showCameraPicker = props.cameraEnabled && props.cameras.length > 1;
 
   return (
     <main className="grid size-full place-items-center bg-transparent">
@@ -154,138 +179,309 @@ function ExpandedRecorderView(props: Parameters<typeof RecorderControllerView>[0
           <div className="inline-flex min-w-0 items-center gap-2.5">
             <img className="size-8 rounded-xl object-contain" src={appLogo} alt="" />
             <span className="grid min-w-0 leading-tight">
-              <strong className="truncate text-[0.82rem] font-extrabold">Open Video Craft</strong>
-              <small className="text-[0.58rem] font-bold uppercase tracking-[0.14em] text-neutral-500">Screen recorder</small>
+              <strong className="truncate text-[13px] font-extrabold">Open Video Craft</strong>
+              <small className="text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#a3a3a3]">Screen recorder</small>
             </span>
           </div>
-          <div className="inline-flex items-center gap-1 [-webkit-app-region:no-drag]">
+          <div className="inline-flex items-center gap-1 text-[#a3a3a3] [-webkit-app-region:no-drag]">
             <button
-              className="grid size-8 place-items-center rounded-xl border-0 bg-transparent text-neutral-400 transition-[transform,background-color,color] duration-200 hover:scale-105 hover:bg-white/[0.07] hover:text-white"
+              className="grid size-8 place-items-center rounded-xl border-0 bg-transparent text-inherit transition-colors duration-200 hover:bg-white/[0.07] hover:text-white"
               type="button"
               aria-label="Minimize"
               title={isRecordingActive ? undefined : "Minimize to dock/taskbar"}
               onClick={props.onMinimizeWindow}
             >
-              <Minimize2 size={20} />
+              <Minimize2 size={18} />
             </button>
             <button
-              className="grid size-8 place-items-center rounded-xl border-0 bg-transparent text-neutral-400 transition-[transform,background-color,color] duration-200 hover:scale-105 hover:bg-white/[0.07] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+              className="grid size-8 place-items-center rounded-xl border-0 bg-transparent text-inherit transition-colors duration-200 hover:bg-white/[0.07] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
               type="button"
               aria-label="Close"
               title={isRecordingActive ? "Stop or cancel recording before closing" : "Close"}
               onClick={props.onClose}
               disabled={!props.canStart}
             >
-              <X size={22} />
+              <X size={20} />
             </button>
           </div>
         </div>
 
         {props.errorMessage ? (
-          <div className="recorder-state-enter relative mx-4 rounded-xl bg-rose-500/[0.1] p-4 pr-12 text-rose-100">
+          <div
+            className="recorder-state-enter relative mx-4 mb-3 flex flex-none items-start gap-2.5 rounded-xl bg-white/[0.05] py-3 pl-3 pr-11 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
+            role="alert"
+            data-recorder-error
+          >
+            <CircleAlert className="mt-px flex-none text-[#ff6b6b]" size={18} />
+            <div className="min-w-0">
+              <div className="text-[13px] font-bold leading-[18px] text-white">Recording issue</div>
+              <p className="m-0 mt-0.5 text-xs font-medium leading-[18px] text-[#a3a3a3]">{props.errorMessage}</p>
+            </div>
             <button
-              className="absolute right-3 top-3 grid size-8 place-items-center rounded-md border-0 bg-transparent text-white hover:bg-white/10"
+              className="absolute right-2 top-2 grid size-7 place-items-center rounded-lg border-0 bg-transparent text-[#a3a3a3] hover:bg-white/[0.07] hover:text-white"
               type="button"
               onClick={props.onDismissError}
               title="Dismiss"
+              aria-label="Dismiss"
             >
-              <X size={24} />
+              <X size={16} />
             </button>
-            <div className="mb-1 text-sm font-bold">Recording issue</div>
-            <p className="m-0 text-sm font-semibold leading-5">{props.errorMessage}</p>
           </div>
         ) : null}
 
         <RecorderBody {...props} />
 
         {dockCameraRecordingControls ? (
-          <div className="flex-none px-3 pt-2">
+          <div className="flex-none px-3">
             <RecordingControls {...props} docked />
           </div>
         ) : (
           <>
-            <div className="mx-3 grid grid-cols-2 gap-2">
-              <QualitySelect
-                label="Screen quality"
-                value={props.screenQuality}
-                options={screenQualities.map((quality) => ({
-                  value: quality,
-                  label: screenQualityPresets[quality].label
-                }))}
-                disabled={!props.canStart}
-                onChange={props.onScreenQualityChange}
-              />
-              <QualitySelect
-                label="Camera quality"
-                value={props.cameraQuality}
-                options={cameraQualities.map((quality) => ({
-                  value: quality,
-                  label: cameraQualityPresets[quality].label
-                }))}
-                disabled={!props.canStart}
-                onChange={props.onCameraQualityChange}
-              />
-            </div>
+            {isRecordingActive ? (
+              <div className="mx-3 flex-none rounded-xl bg-white/[0.035] p-3 text-xs leading-[18px] text-[#d4d4d4]" data-recorder-summary>
+                {describeRecordingSetup(props)}
+              </div>
+            ) : (
+              <>
+                <div className="mx-3 grid flex-none grid-cols-2 gap-2">
+                  <RecorderSelect
+                    label="Screen quality"
+                    value={props.screenQuality}
+                    options={screenQualities.map((quality) => ({
+                      value: quality,
+                      label: screenQualityPresets[quality].label
+                    }))}
+                    disabled={!props.canStart}
+                    onChange={props.onScreenQualityChange}
+                  />
+                  <RecorderSelect
+                    label="Camera quality"
+                    value={props.cameraQuality}
+                    options={cameraQualities.map((quality) => ({
+                      value: quality,
+                      label: cameraQualityPresets[quality].label
+                    }))}
+                    disabled={!props.canStart}
+                    onChange={props.onCameraQualityChange}
+                  />
+                </div>
 
-            <footer className="grid grid-cols-4 gap-2 px-3 pt-2">
-              <FloatingDeviceControl
-                enabled={props.micEnabled}
-                enabledIcon={<Mic size={25} />}
-                disabledIcon={<MicOff size={25} />}
-                enabledLabel="Mic on"
-                disabledLabel="Mic off"
-                options={props.microphones}
-                value={props.selectedMicId}
-                disabled={!props.canStart}
-                onToggle={props.onToggleMic}
-                onValueChange={props.onMicChange}
-              />
+                {props.cameraEnabled && props.cameraBackground ? (
+                  <CameraBackgroundPicker control={props.cameraBackground} disabled={!props.canStart} />
+                ) : null}
 
-              <button
-                className={cx(
-                  "grid min-h-16 place-items-center gap-1 rounded-xl border-0 bg-white/[0.045] px-2 text-center text-[0.68rem] font-extrabold text-neutral-300 transition-[transform,background-color,color] duration-200 hover:-translate-y-0.5 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-45",
-                  props.systemAudioEnabled && "bg-[#ff3b9d]/10 text-white"
-                )}
-                type="button"
-                onClick={props.onToggleSystemAudio}
-                disabled={!props.canStart}
-                aria-pressed={props.systemAudioEnabled}
-                title={systemAudioLabel}
-              >
-                <span className={props.systemAudioEnabled ? "text-[#ff6db7]" : "text-neutral-500"}>
-                  {props.systemAudioEnabled ? <Volume2 size={25} /> : <VolumeX size={25} />}
-                </span>
-                <span>{props.systemAudioEnabled ? "System on" : "System off"}</span>
-              </button>
+                {showMicPicker || showCameraPicker ? (
+                  <div className="mx-3 mt-2 grid flex-none grid-cols-2 gap-2" data-recorder-device-pickers>
+                    {showMicPicker ? (
+                      <RecorderSelect
+                        label="Microphone"
+                        value={props.selectedMicId ?? ""}
+                        options={props.microphones.map((option) => ({ value: option.deviceId, label: option.label }))}
+                        disabled={!props.canStart}
+                        onChange={(value) => props.onMicChange(value || null)}
+                      />
+                    ) : <span />}
+                    {showCameraPicker ? (
+                      <RecorderSelect
+                        label="Camera"
+                        value={props.selectedCameraId ?? ""}
+                        options={props.cameras.map((option) => ({ value: option.deviceId, label: option.label }))}
+                        disabled={!props.canStart}
+                        onChange={(value) => props.onCameraChange(value || null)}
+                      />
+                    ) : null}
+                  </div>
+                ) : null}
 
-              <button
-                className="grid min-h-16 place-items-center gap-1 rounded-xl border-0 bg-white/[0.045] px-2 text-center text-[0.68rem] font-extrabold text-neutral-300 transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-45"
-                type="button"
-                onClick={props.onChooseFolder}
-                disabled={!props.canStart}
-                title={props.baseDirectory ?? "Choose project folder"}
-              >
-                <FolderOpen className="text-[#ff6db7]" size={25} />
-                <span>{props.baseDirectory ? "Project set" : "Project"}</span>
-              </button>
+                {props.shortcuts ? (
+                  <label className="mx-3 mt-2 flex flex-none cursor-pointer items-center justify-between gap-3 rounded-xl bg-white/[0.035] px-3 py-2 [-webkit-app-region:no-drag]" data-recorder-shortcuts>
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold text-white">Record shortcuts</span>
+                      <span className="block truncate text-[11px] text-[#8a8a8a]">Only combos with Ctrl, Alt or ⌘. Typing is never recorded.</span>
+                    </span>
+                    <input
+                      className="size-4 flex-none accent-white"
+                      type="checkbox"
+                      checked={props.shortcuts.on}
+                      disabled={!props.canStart}
+                      onChange={props.shortcuts.onToggle}
+                    />
+                  </label>
+                ) : null}
 
-              <FloatingDeviceControl
-                enabled={props.cameraEnabled}
-                enabledIcon={<Video size={25} />}
-                disabledIcon={<VideoOff size={25} />}
-                enabledLabel={truncateLabel(props.selectedCameraLabel)}
-                disabledLabel="Camera off"
-                options={props.cameras}
-                value={props.selectedCameraId}
-                disabled={!props.canStart}
-                onToggle={props.onToggleCamera}
-                onValueChange={props.onCameraChange}
-              />
-            </footer>
+                <footer className={cx("grid flex-none gap-2 px-3 pt-2", props.speakerNotes ? "grid-cols-5" : "grid-cols-4")}>
+                  <DeviceToggle
+                    on={props.micEnabled}
+                    icon={props.micEnabled ? <Mic size={22} /> : <MicOff size={22} />}
+                    label={props.micEnabled ? "Mic on" : "Mic off"}
+                    disabled={!props.canStart}
+                    onClick={props.onToggleMic}
+                  />
+                  <DeviceToggle
+                    on={props.systemAudioEnabled}
+                    icon={props.systemAudioEnabled ? <Volume2 size={22} /> : <VolumeX size={22} />}
+                    label={props.systemAudioEnabled ? "System on" : "System off"}
+                    title={props.systemAudioEnabled ? "System audio on" : "System audio off"}
+                    disabled={!props.canStart}
+                    onClick={props.onToggleSystemAudio}
+                  />
+                  <button
+                    className="flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl border-0 bg-white/[0.045] px-1 py-1.5 text-[11px] font-extrabold text-[#d4d4d4] transition-colors duration-200 hover:bg-white/[0.08] disabled:cursor-not-allowed disabled:opacity-45"
+                    type="button"
+                    onClick={props.onChooseFolder}
+                    disabled={!props.canStart}
+                    title={props.baseDirectory ?? "Choose project folder"}
+                  >
+                    <FolderOpen size={22} />
+                    <span>{props.baseDirectory ? "Project set" : "Project"}</span>
+                  </button>
+                  <DeviceToggle
+                    on={props.cameraEnabled}
+                    icon={props.cameraEnabled ? <Video size={22} /> : <VideoOff size={22} />}
+                    label={props.cameraEnabled ? truncateLabel(props.selectedCameraLabel) : "Camera off"}
+                    disabled={!props.canStart}
+                    onClick={props.onToggleCamera}
+                  />
+                  {props.speakerNotes ? (
+                    <DeviceToggle
+                      on={props.speakerNotes.open}
+                      icon={<StickyNote size={22} />}
+                      label={props.speakerNotes.open ? "Notes on" : "Notes off"}
+                      title="Speaker notes: a floating note that only you can see"
+                      disabled={false}
+                      onClick={props.speakerNotes.onToggle}
+                    />
+                  ) : null}
+                </footer>
+              </>
+            )}
           </>
         )}
       </section>
     </main>
+  );
+}
+
+/** A footer device button: lit with an inset edge when on, dimmed when off. */
+function DeviceToggle(props: {
+  on: boolean;
+  icon: ReactNode;
+  label: string;
+  title?: string;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      className={cx(
+        "flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border-0 px-1 py-1.5 text-[11px] font-extrabold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-45",
+        props.on
+          ? "bg-white/[0.08] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] hover:bg-white/[0.11]"
+          : "bg-white/[0.025] text-[#8a8a8a] hover:bg-white/[0.05] hover:text-[#a3a3a3]"
+      )}
+      type="button"
+      aria-pressed={props.on}
+      title={props.title ?? props.label}
+      onClick={props.onClick}
+      disabled={props.disabled}
+    >
+      {props.icon}
+      <span className="max-w-full truncate">{props.label}</span>
+    </button>
+  );
+}
+
+/** "Screen 1080p · Mic and system audio on. Saving to the project folder." */
+export function describeRecordingSetup(props: Pick<RecorderViewProps,
+  "screenQuality" | "cameraQuality" | "micEnabled" | "systemAudioEnabled" | "cameraEnabled" | "baseDirectory" | "cameraBackground" | "shortcuts"
+>): string {
+  const screen = `Screen ${screenQualityPresets[props.screenQuality].label}`;
+  const background = props.cameraBackground?.available && props.cameraBackground.mode === "blur"
+    ? ", background blurred"
+    : props.cameraBackground?.available && props.cameraBackground.mode === "image"
+      ? ", image background"
+      : "";
+  const camera = props.cameraEnabled ? ` · Camera ${cameraQualityPresets[props.cameraQuality].label}${background}` : "";
+  const audio = props.micEnabled && props.systemAudioEnabled
+    ? "Mic and system audio on"
+    : props.micEnabled
+      ? "Mic on, system audio off"
+      : props.systemAudioEnabled
+        ? "System audio on, mic off"
+        : "No audio";
+  const keys = props.shortcuts?.on ? " · Keys on" : "";
+  return `${screen}${camera} · ${audio}${keys}. Saving to the project folder.`;
+}
+
+/** None / Blur / Image for the camera, with what it does (or how it is going) underneath. */
+function CameraBackgroundPicker(props: { control: CameraBackgroundControl; disabled: boolean }) {
+  const { control } = props;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const chooseImage = () => fileInputRef.current?.click();
+
+  return (
+    <div className={cx("mx-3 mt-2 flex-none rounded-xl bg-white/[0.035] px-3 py-2 [-webkit-app-region:no-drag]", props.disabled && "opacity-45")} data-camera-background>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#a3a3a3]">Camera background</span>
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/[0.05] p-0.5" role="radiogroup" aria-label="Camera background">
+          {cameraBackgroundModes.map((mode) => {
+            const on = control.mode === mode;
+            return (
+              <button
+                key={mode}
+                className={cx(
+                  "h-7 min-w-14 rounded-md border-0 px-2.5 text-xs font-extrabold transition-colors disabled:cursor-not-allowed",
+                  on ? "bg-white text-[#0b0b0d]" : "bg-transparent text-[#d4d4d4] hover:bg-white/[0.08] disabled:hover:bg-transparent"
+                )}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                data-camera-background-mode={mode}
+                disabled={props.disabled || (mode !== "none" && !control.available)}
+                onClick={() => {
+                  if (mode === "image" && !control.hasImage) chooseImage();
+                  else control.onChange(mode);
+                }}
+              >
+                {cameraBackgroundLabels[mode]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="mt-1 flex min-h-4 items-center gap-2 text-[11px] leading-4">
+        <span
+          className={cx("min-w-0 flex-1 truncate", control.tone === "error" ? "text-[#ff8a8a]" : "text-[#8a8a8a]")}
+          title={control.caption}
+          data-camera-background-caption
+        >
+          {control.caption}
+        </span>
+        {control.mode === "image" && control.available ? (
+          <button
+            className="flex-none border-0 bg-transparent p-0 text-[11px] font-bold text-[#d4d4d4] underline-offset-2 hover:text-white hover:underline disabled:cursor-not-allowed"
+            type="button"
+            disabled={props.disabled}
+            onClick={chooseImage}
+            data-camera-background-change-image
+          >
+            Change image
+          </button>
+        ) : null}
+      </div>
+      <input
+        ref={fileInputRef}
+        className="hidden"
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) control.onChooseImage(file);
+        }}
+      />
+    </div>
   );
 }
 
@@ -318,48 +514,145 @@ function CameraPreview(props: { stream: MediaStream }) {
   );
 }
 
-function CaptureSourceSelect(props: {
+/**
+ * Screens and windows in one dark list, grouped, the same on every platform
+ * rather than the system pop-up menu.
+ */
+function CaptureSourcePicker(props: {
   sources: SourceSummary[];
   selectedSourceId: string | null;
   disabled: boolean;
   onChange: (sourceId: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
   const screens = props.sources.filter((source) => source.kind === "screen");
   const windows = props.sources.filter((source) => source.kind === "window");
+  const ordered = [...screens, ...windows];
+  const selected = props.sources.find((source) => source.id === props.selectedSourceId) ?? null;
+  const unavailable = props.sources.length === 0;
+  const disabled = props.disabled || unavailable;
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", closeOnOutside);
+    return () => window.removeEventListener("pointerdown", closeOnOutside);
+  }, [open]);
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
+  function choose(sourceId: string) {
+    props.onChange(sourceId);
+    setOpen(false);
+  }
+
+  function onKeyDown(event: ReactKeyboardEvent) {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      setOpen(false);
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (!open) {
+      setOpen(true);
+      setActiveId(props.selectedSourceId ?? ordered[0]?.id ?? null);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      if (activeId) choose(activeId);
+      return;
+    }
+    const index = ordered.findIndex((source) => source.id === activeId);
+    const next = ordered[Math.max(0, Math.min(ordered.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)))];
+    if (next) setActiveId(next.id);
+  }
 
   return (
-    <label className="absolute left-1/2 top-3 z-20 inline-flex max-w-[88%] -translate-x-1/2 items-center gap-2 rounded-xl bg-black/65 p-1.5 pl-3 text-[0.64rem] font-bold text-neutral-300 backdrop-blur-md [-webkit-app-region:no-drag]">
-      <MonitorUp className="shrink-0 text-[#ff6db7]" size={14} />
-      <span className="sr-only">Screen or window to record</span>
-      <select
-        className="themed-select h-8 min-w-0 max-w-[18rem] cursor-pointer border-0 bg-transparent text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-55"
-        value={props.selectedSourceId ?? ""}
-        disabled={props.disabled || props.sources.length === 0}
-        onChange={(event) => props.onChange(event.target.value)}
+    <div
+      className="absolute inset-x-0 top-3 z-20 flex flex-col items-center px-3 [-webkit-app-region:no-drag]"
+      ref={rootRef}
+      onKeyDown={onKeyDown}
+    >
+      <button
+        className="inline-flex max-w-[88%] items-center gap-2 whitespace-nowrap rounded-xl border-0 bg-black/65 py-1.5 pl-3 pr-2.5 text-white backdrop-blur-md disabled:cursor-not-allowed"
+        type="button"
         aria-label="Screen or window to record"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        disabled={disabled}
+        onClick={() => {
+          setOpen((current) => !current);
+          setActiveId(props.selectedSourceId);
+        }}
       >
-        {props.sources.length === 0 ? <option value="">No source available</option> : null}
-        {screens.length > 0 ? (
-          <optgroup label="Screens">
-            {screens.map((source) => (
-              <option key={source.id} value={source.id}>{source.name}</option>
-            ))}
-          </optgroup>
-        ) : null}
-        {windows.length > 0 ? (
-          <optgroup label="Windows">
-            {windows.map((source) => (
-              <option key={source.id} value={source.id}>{source.name}</option>
-            ))}
-          </optgroup>
-        ) : null}
-      </select>
-    </label>
+        <MonitorUp className="shrink-0 text-[#ff6d6d]" size={14} />
+        <span className={cx("inline-flex h-8 min-w-0 items-center gap-2 text-xs font-bold", disabled && "opacity-55")}>
+          <span className="min-w-0 truncate">{selected?.name ?? (unavailable ? "No source available" : "Choose a screen")}</span>
+          <ChevronDown className="shrink-0 text-[#a3a3a3]" size={14} />
+        </span>
+      </button>
+      {open ? (
+        <div
+          className="mt-1.5 max-h-[min(19rem,calc(100vh-11rem))] w-[248px] overflow-y-auto rounded-xl border border-white/10 bg-[#161618] p-1.5 shadow-[0_18px_40px_rgba(0,0,0,0.55)]"
+          id={listId}
+          role="listbox"
+          aria-label="Screen or window to record"
+          data-recorder-source-list
+        >
+          <SourceGroup title="Screens" sources={screens} selectedId={props.selectedSourceId} activeId={activeId} onChoose={choose} onHover={setActiveId} />
+          <SourceGroup title="Windows" sources={windows} selectedId={props.selectedSourceId} activeId={activeId} onChoose={choose} onHover={setActiveId} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
-// Compact labeled dropdown used for the screen/camera capture-quality pickers.
-function QualitySelect<T extends string>(props: {
+function SourceGroup(props: {
+  title: string;
+  sources: SourceSummary[];
+  selectedId: string | null;
+  activeId: string | null;
+  onChoose: (id: string) => void;
+  onHover: (id: string) => void;
+}) {
+  if (props.sources.length === 0) return null;
+  return (
+    <div role="group" aria-label={props.title}>
+      <div className="px-2.5 pb-1 pt-2 text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#737373]">{props.title}</div>
+      {props.sources.map((source) => {
+        const selected = source.id === props.selectedId;
+        return (
+          <div
+            key={source.id}
+            className={cx(
+              "flex h-[30px] cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 text-xs font-semibold text-white",
+              selected ? "bg-[#ff4b4b]/[0.14]" : source.id === props.activeId ? "bg-white/[0.06]" : "hover:bg-white/[0.06]"
+            )}
+            role="option"
+            aria-selected={selected}
+            onPointerEnter={() => props.onHover(source.id)}
+            onClick={() => props.onChoose(source.id)}
+          >
+            <span className="min-w-0 truncate">{source.name}</span>
+            {selected ? <Check className="shrink-0 text-[#ff6b6b]" size={14} /> : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A labelled picker card: quality, microphone or camera. */
+function RecorderSelect<T extends string>(props: {
   label: string;
   value: T;
   options: Array<{ value: T; label: string }>;
@@ -367,10 +660,13 @@ function QualitySelect<T extends string>(props: {
   onChange: (value: T) => void;
 }) {
   return (
-    <label className="grid gap-1 rounded-xl bg-white/[0.035] px-3 py-2 text-[0.58rem] font-bold uppercase tracking-[0.12em] text-neutral-500 transition-colors hover:bg-white/[0.055] [-webkit-app-region:no-drag]">
+    <label className={cx(
+      "grid min-w-0 gap-0.5 rounded-xl bg-white/[0.035] px-3 py-2 text-[9.5px] font-bold uppercase tracking-[0.12em] text-[#a3a3a3] transition-colors hover:bg-white/[0.055] [-webkit-app-region:no-drag]",
+      props.disabled && "opacity-45"
+    )}>
       <span>{props.label}</span>
       <select
-        className="themed-select w-full cursor-pointer border-0 bg-transparent py-1 text-xs font-bold normal-case tracking-normal text-white outline-none disabled:cursor-not-allowed disabled:opacity-45"
+        className="themed-select w-full min-w-0 cursor-pointer truncate border-0 bg-transparent py-1 text-xs font-bold normal-case tracking-normal text-white outline-none disabled:cursor-not-allowed"
         value={props.value}
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.target.value as T)}
@@ -392,9 +688,7 @@ function formatElapsedTime(elapsedMs: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
-function getRecorderStatusText(
-  props: Parameters<typeof RecorderControllerView>[0]
-): string {
+function getRecorderStatusText(props: RecorderViewProps): string {
   return props.state === "recording"
     ? "Recording in progress"
     : props.state === "paused"
@@ -409,61 +703,58 @@ function getRecorderStatusText(
               ? "Preparing capture"
               : props.state === "complete"
                 ? "Recording saved"
-                : "Start recording";
+                : "Ready to record";
 }
 
-function RecordingControls(
-  props: Parameters<typeof RecorderControllerView>[0] & { docked?: boolean }
-) {
+function RecordingControls(props: RecorderViewProps & { docked?: boolean }) {
   const statusText = getRecorderStatusText(props);
+  const paused = props.state === "paused";
 
   return (
     <div
       className={cx(
-        "grid justify-items-center gap-4 px-5 py-5 shadow-[0_18px_48px_rgb(0_0_0_/_0.28)]",
-        props.docked
-          ? "w-full rounded-2xl bg-[#101012] ring-1 ring-white/10"
-          : "min-w-[19rem] rounded-3xl bg-white/[0.035]"
+        "grid w-full justify-items-center gap-4 p-5",
+        props.docked ? "rounded-2xl bg-[#0b0b0d]" : "rounded-3xl"
       )}
     >
-      <div className="inline-flex items-center gap-2 text-[0.64rem] font-extrabold uppercase tracking-[0.14em] text-neutral-300">
+      <div className="inline-flex items-center gap-2 text-[10.5px] font-extrabold uppercase tracking-[0.14em] text-[#d4d4d4]">
         <span
           className={cx(
             "size-2.5 rounded-full transition-colors",
-            props.state === "paused"
-              ? "bg-neutral-500"
-              : "recorder-recording-dot bg-[#ff3b9d]"
+            paused ? "bg-[#737373]" : cx(recordingRed, "recorder-recording-dot")
           )}
         />
         {statusText}
       </div>
-      <PixelTimer value={formatElapsedTime(props.elapsedMs)} />
+      <div className="text-5xl font-bold leading-none tracking-[-0.02em] tabular-nums" data-recorder-timer>
+        {formatElapsedTime(props.elapsedMs)}
+      </div>
       <div className="grid w-full grid-cols-3 gap-2">
         <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-0 bg-white/[0.07] px-3 text-xs font-bold text-neutral-200 transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-white/[0.12] active:translate-y-0"
+          className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-0 bg-white/[0.07] px-3 text-xs font-bold text-[#e5e5e5] transition-colors duration-200 hover:bg-white/[0.12]"
           type="button"
-          onClick={props.state === "paused" ? props.onResumeRecording : props.onPauseRecording}
-          aria-label={props.state === "paused" ? "Resume recording" : "Pause recording"}
+          onClick={paused ? props.onResumeRecording : props.onPauseRecording}
+          aria-label={paused ? "Resume recording" : "Pause recording"}
         >
-          {props.state === "paused" ? <Play size={16} /> : <Pause size={16} />}
-          <span>{props.state === "paused" ? "Resume" : "Pause"}</span>
+          {paused ? <Play size={15} /> : <Pause size={15} />}
+          <span>{paused ? "Resume" : "Pause"}</span>
         </button>
         <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-0 bg-white/[0.07] px-3 text-xs font-bold text-neutral-300 transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-white/[0.12] active:translate-y-0"
+          className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-0 bg-white/[0.07] px-3 text-xs font-bold text-[#d4d4d4] transition-colors duration-200 hover:bg-white/[0.12]"
           type="button"
           onClick={props.onCancelRecording}
           aria-label="Cancel recording"
         >
-          <X size={16} />
+          <X size={15} />
           <span>Cancel</span>
         </button>
         <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border-0 bg-[#ff3b9d] px-3 text-xs font-bold text-white shadow-[0_8px_22px_rgb(255_59_157_/_0.22)] transition-[transform,background-color] duration-200 hover:-translate-y-0.5 hover:bg-[#ff58aa] active:translate-y-0"
+          className={cx("inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border-0 px-3 text-xs font-bold text-white transition-colors duration-200 hover:bg-[#ff5252]", recordingRed)}
           type="button"
           onClick={props.onStopRecording}
           aria-label="Finish recording"
         >
-          <CheckCircle2 size={16} />
+          <CheckCircle2 size={15} />
           <span>Done</span>
         </button>
       </div>
@@ -471,7 +762,7 @@ function RecordingControls(
   );
 }
 
-function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
+function RecorderBody(props: RecorderViewProps) {
   const isRecordingActive = props.state === "recording" || props.state === "paused";
   const isBusy = ["preparing", "countdown", "processing", "stopping"].includes(props.state);
   const showCameraPreview = props.cameraPreviewStream !== null;
@@ -479,7 +770,7 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
   const statusText = getRecorderStatusText(props);
 
   return (
-    <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden px-4 pb-5 pt-3">
+    <div className="relative mx-4 mb-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden rounded-2xl px-4">
       {showCameraPreview ? (
         <>
           <CameraPreview stream={props.cameraPreviewStream!} />
@@ -487,7 +778,7 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
         </>
       ) : null}
 
-      <CaptureSourceSelect
+      <CaptureSourcePicker
         sources={props.sources}
         selectedSourceId={props.selectedSourceId}
         disabled={!props.canStart}
@@ -496,10 +787,8 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
 
       <div
         className={cx(
-          "recorder-state-enter z-10 flex flex-col items-center gap-4",
-          showCameraPreview && !isRecordingActive
-            ? "absolute inset-x-0 bottom-4 px-4"
-            : "relative"
+          "recorder-state-enter z-10 flex w-full flex-col items-center gap-3",
+          showCameraPreview && !isRecordingActive ? "absolute inset-x-0 bottom-4 px-4" : "relative"
         )}
         key={props.state}
       >
@@ -507,7 +796,7 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
           showCameraPreview ? null : <RecordingControls {...props} />
         ) : showCameraPreview ? (
           <button
-            className="inline-flex h-12 items-center gap-3 rounded-full border border-white/15 bg-[#101012] py-1.5 pl-2 pr-5 text-white shadow-[0_12px_36px_rgb(0_0_0_/_0.42)] transition-[background-color,transform] duration-200 hover:-translate-y-0.5 hover:bg-[#18181b] active:translate-y-0 disabled:cursor-wait disabled:opacity-70"
+            className="inline-flex h-12 items-center gap-3 rounded-full border border-white/15 bg-[#101012] py-1.5 pl-2 pr-5 text-white shadow-[0_12px_36px_rgb(0_0_0_/_0.42)] transition-colors duration-200 hover:bg-[#18181b] disabled:cursor-wait disabled:opacity-70"
             type="button"
             disabled={isBusy}
             onClick={props.onStartRecording}
@@ -515,20 +804,20 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
             title="Start recording"
             data-recorder-start
           >
-            <span className="grid size-9 place-items-center rounded-full border-2 border-white bg-red-600 shadow-[0_0_0_4px_rgb(0_0_0_/_0.2)]">
+            <span className="grid size-9 place-items-center rounded-full border-2 border-white bg-[#dc2626] shadow-[0_0_0_4px_rgb(0_0_0_/_0.2)]">
               {props.state === "countdown" ? (
                 <strong className="text-base">{props.countdown}</strong>
               ) : isBusy ? (
                 <LoaderCircle className="animate-spin" size={18} />
               ) : null}
             </span>
-            <strong className="text-sm font-extrabold">{statusText}</strong>
+            <strong className="text-sm font-extrabold">{isBusy ? statusText : "Start recording"}</strong>
           </button>
         ) : (
-          <div className="grid justify-items-center gap-3">
-            <div className="relative grid size-28 place-items-center">
+          <>
+            <div className="grid size-[102px] place-items-center rounded-full shadow-[0_10px_30px_rgba(0,0,0,0.35)]">
               <button
-                className="relative z-[1] grid size-[88px] place-items-center rounded-full border-2 border-white bg-red-600 text-white transition-colors duration-200 hover:bg-red-500 active:bg-red-700 disabled:cursor-wait disabled:opacity-70"
+                className="grid size-[102px] place-items-center rounded-full border-4 border-white bg-[#dc2626] text-white transition-colors duration-200 hover:bg-[#e53535] active:bg-[#b91c1c] disabled:cursor-wait disabled:opacity-70"
                 type="button"
                 disabled={isBusy}
                 onClick={props.onStartRecording}
@@ -537,16 +826,14 @@ function RecorderBody(props: Parameters<typeof RecorderControllerView>[0]) {
                 data-recorder-start
               >
                 {props.state === "countdown" ? (
-                  <strong className="text-3xl">{props.countdown}</strong>
+                  <strong className="text-3xl font-extrabold">{props.countdown}</strong>
                 ) : isBusy ? (
                   <LoaderCircle className="animate-spin" size={26} />
                 ) : null}
               </button>
             </div>
-            <div className="grid justify-items-center text-center">
-              <strong className="text-sm font-extrabold text-white">{statusText}</strong>
-            </div>
-          </div>
+            <strong className="text-sm font-extrabold text-white">{statusText}</strong>
+          </>
         )}
       </div>
     </div>

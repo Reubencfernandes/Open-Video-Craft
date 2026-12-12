@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExportVideoRequest } from "../shared/types";
+import { getIso3Language } from "../shared/editor-domain/translations";
 
 export class SubtitleSidecarExistsError extends Error {
   constructor(readonly subtitlePath: string) {
@@ -24,7 +25,9 @@ export interface TemporarySubtitleSidecar {
 
 export async function writeSubtitleSidecar(
   outputPath: string,
-  request: ExportVideoRequest
+  request: ExportVideoRequest,
+  /** A translation's language code: the file becomes name.<code>.srt. */
+  language?: string
 ): Promise<string | null> {
   const trimEnd = request.trimEnd ?? Number.POSITIVE_INFINITY;
   const cues = request.subtitles
@@ -37,7 +40,7 @@ export async function writeSubtitleSidecar(
     .filter((subtitle) => subtitle.end > subtitle.start && subtitle.text.length > 0);
   if (cues.length === 0) return null;
 
-  const subtitlePath = outputPath.replace(/\.[^.]+$/, "") + ".srt";
+  const subtitlePath = outputPath.replace(/\.[^.]+$/, "") + (language ? `.${language.replace(/[^\w-]/g, "")}` : "") + ".srt";
   // SRT delimits cues with a blank line, so any blank line inside cue text ends
   // the cue early. Build each block with CRLF (widest player support) and
   // separate blocks with a blank CRLF line.
@@ -87,6 +90,31 @@ export async function writeTemporarySubtitleSidecar(
       request
     );
     return { path: subtitlePath, cleanup };
+  } catch (error) {
+    await cleanup().catch(() => undefined);
+    throw error;
+  }
+}
+
+export interface TemporarySubtitleTracks {
+  /** One per language that has cues, for the muxer: ISO 639-2 language and a title. */
+  tracks: Array<{ path: string; language: string; title: string }>;
+  cleanup: () => Promise<void>;
+}
+
+/** Subtitle files for each language, to be muxed into the video as tracks. */
+export async function writeTemporarySubtitleTracks(
+  languages: Array<{ language: string | null; title: string; request: ExportVideoRequest }>
+): Promise<TemporarySubtitleTracks> {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "open-video-craft-subtitle-tracks-"));
+  const cleanup = () => fs.rm(directory, { recursive: true, force: true });
+  try {
+    const tracks: TemporarySubtitleTracks["tracks"] = [];
+    for (const [index, item] of languages.entries()) {
+      const written = await writeSubtitleSidecar(path.join(directory, `track-${index}.mp4`), item.request);
+      if (written) tracks.push({ path: written, language: getIso3Language(item.language), title: item.title });
+    }
+    return { tracks, cleanup };
   } catch (error) {
     await cleanup().catch(() => undefined);
     throw error;

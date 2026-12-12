@@ -25,7 +25,32 @@ export type CameraShape = "circle" | "rounded" | "square";
 export type CameraBorderStyle = "none" | "light" | "accent";
 export type VideoCornerStyle = "flat" | "soft" | "round";
 export type ScreenAspectRatio = "auto" | "16:9" | "16:10" | "4:3";
-export type TimelineTrackKind = "video" | "audio";
+/** "overlay" clips sit on Video 2 and above, drawn over the main video. */
+export type TimelineTrackKind = "video" | "audio" | "overlay";
+export type ClipShape = "square" | "rounded" | "circle";
+export type ClipEntrance = "cut" | "slide" | "grow";
+export type ClipCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+/**
+ * Where a clip on Video 2 and above sits: a box (centre and size in percent of
+ * the frame's width and height). Cover fills the box and crops the picture;
+ * contain fits the whole picture inside it.
+ */
+export interface ClipPlacement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fit: "cover" | "contain";
+  shape: ClipShape;
+  border: boolean;
+  entrance: ClipEntrance;
+}
+/** Video 2 and above, by overlay lane (0 is Video 2). */
+export interface VideoTrackSettings {
+  lane: number;
+  hidden?: boolean;
+  locked?: boolean;
+}
 export type ZoomSpeed = "slow" | "medium" | "fast";
 export type ZoomEasing = "linear" | "ease-in" | "ease-out" | "ease-in-out" | "custom";
 export type SpeedRate = 1 | 2 | 3 | 4 | 5;
@@ -36,6 +61,8 @@ export type ClipTransitionType = "crossfade" | "fade-black" | "slide-left" | "wi
 export type PreviewQuality = "high" | "low";
 export type AgentMediaPlacement = "media-bin" | "timeline" | "background-audio" | "custom-background";
 export type AgentMusicEngine = "lyria-clip" | "lyria-pro";
+/** Filler words Clean up can find in the transcript. */
+export type FillerWordKey = "um" | "uh" | "like" | "you-know" | "so";
 
 export interface TimelineSegment {
   id: string;
@@ -47,6 +74,58 @@ export interface TimelineSegment {
   sourceStart: number;
   /** Only automatically created clips awaiting media metadata may grow. */
   pendingDuration?: boolean;
+  /** Clean up for just this clip, on top of the whole-video settings. */
+  cleanup?: ClipAudioCleanup;
+  /** This clip's own colour; otherwise the whole video's. */
+  color?: ColorSettings;
+  /** Only on Video 2 and above. */
+  placement?: ClipPlacement;
+}
+
+/** Colour: sliders run -100 to 100 (vignette 0 to 100); 0 leaves the picture as it is. */
+export interface ColorSettings {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  /** Negative is cooler (bluer), positive warmer. */
+  temperature: number;
+  vignette: number;
+  /** id of an imported .cube LUT, applied after the sliders. */
+  lut?: string | null;
+}
+
+/** A .cube LUT copied into the project. */
+export interface ColorLut {
+  id: string;
+  name: string;
+  relativePath: string;
+  /** Points per side (33 means 33 × 33 × 33). */
+  size: number;
+}
+
+/** "Even out loudness" targets, in LUFS. */
+export type LoudnessTarget = -14 | -16 | -23;
+
+export interface VoiceCleanup {
+  /** Removes steady background noise: fans, hum, keyboard. */
+  noise: boolean;
+  /** 0–100. */
+  noiseAmount: number;
+  /** Levels the whole mix so quiet and loud parts end up the same. */
+  loudness: boolean;
+  target: LoudnessTarget;
+}
+
+export interface MusicDucking {
+  /** Lowers background music while someone talks. */
+  enabled: boolean;
+  /** How far the music drops, in dB (3–24). */
+  amount: number;
+}
+
+export interface ClipAudioCleanup {
+  noise?: boolean;
+  loudness?: boolean;
 }
 
 export interface ZoomEffect {
@@ -78,6 +157,68 @@ export interface ClipTransition {
 }
 
 export interface SubtitleWord { start: number; end: number; text: string }
+/** A spoken word in the recording's own (source) time. */
+export interface TranscriptWord { start: number; end: number; text: string }
+export interface TranscriptSentence { id: string; words: TranscriptWord[] }
+export type ClickEffect = "ripple" | "ring" | "off";
+
+/** How recorded clicks and shortcuts show in the video (see pointer.ts). */
+export interface CursorSettings {
+  clickEffect: ClickEffect;
+  clickColor: string;
+  showShortcuts: boolean;
+}
+
+/** The video's frame: 16:9, 9:16, 1:1 or 4:5 (see canvas.ts). */
+export type CanvasShape = "wide" | "tall" | "square" | "portrait";
+/** fit: the whole 16:9 picture over a blurred fill; follow / crop: the picture fills the frame. */
+export type ScreenFraming = "fit" | "follow" | "crop";
+export type CanvasCamera = "bubble" | "band" | "hidden";
+/** Where the crop is centred at a moment, in percent of the 16:9 picture's width. */
+export interface FramingPoint { time: number; x: number }
+/** One shape's own layout, so the vertical cut never moves the 16:9 one. */
+export interface CanvasLayout {
+  screen: ScreenFraming;
+  /** Crop centre, percent of the picture width, when there are no points. */
+  x: number;
+  camera: CanvasCamera;
+  points: FramingPoint[];
+  /** Seconds the crop takes to glide to the next point. */
+  smoothing: number;
+}
+export interface CanvasSettings {
+  shape: CanvasShape;
+  layouts: Partial<Record<Exclude<CanvasShape, "wide">, CanvasLayout>>;
+}
+
+/** What a keyframe animates: the camera, or a text overlay ("text:<id>"). */
+export type KeyframeTarget = "camera" | `text:${string}`;
+/** x and y: the centre in percent of the frame; scale: times the set size; opacity: 0 to 1. */
+export type KeyframeProperty = "x" | "y" | "scale" | "opacity";
+/** How the value travels from this keyframe to the next one. */
+export type KeyframeEasing = "linear" | "smooth" | "overshoot" | "hold";
+export interface Keyframe {
+  target: KeyframeTarget;
+  property: KeyframeProperty;
+  time: number;
+  value: number;
+  easing: KeyframeEasing;
+}
+
+/** The recording as text; words stay here after they are cut from the timeline. */
+export interface Transcript {
+  /** The recording the words belong to (its video clips map them onto the timeline). */
+  itemId: string;
+  sentences: TranscriptSentence[];
+}
+/** One language's text for each original subtitle line, keyed by the line's id. */
+export interface SubtitleTranslation {
+  /** BCP 47 style code, e.g. "es" or "pt-BR". */
+  language: string;
+  name: string;
+  /** Translated text by original subtitle id. */
+  lines: Record<string, string>;
+}
 export interface SubtitleSegment {
   id: string;
   start: number;
@@ -102,6 +243,108 @@ export interface TextOverlay {
   opacity?: number;
   weight: 400 | 600 | 700 | 800;
   animation: TextAnimation;
+}
+
+/** A flag on the timeline; chapter markers become chapters on export. */
+export interface TimelineMarker {
+  id: string;
+  time: number;
+  title: string;
+  chapter: boolean;
+}
+
+export type WatermarkCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+/** An image pinned to a corner of the whole video, such as a logo. */
+export interface Watermark {
+  /** An imported image in the project. */
+  importId: string;
+  corner: WatermarkCorner;
+  /** Percent, 10–100. */
+  opacity: number;
+  /** Width as a percent of the video's width, 4–40. */
+  size: number;
+}
+
+export type ShapeKind = "arrow" | "box" | "highlight" | "step" | "callout" | "spotlight";
+export type ShapeAnimation = "none" | "draw" | "pop";
+
+/**
+ * An arrow, box, highlight, numbered step, callout or spotlight drawn over the
+ * video, in percent of the frame like text overlays. An arrow runs from (x, y)
+ * to (x + width, y + height), so its width and height can be negative; every
+ * other shape is the box itself. Steps number themselves in time order.
+ */
+export interface ShapeOverlay {
+  id: string;
+  kind: ShapeKind;
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  /** Pixels at 1080p, for arrows and boxes. */
+  lineWidth: number;
+  animation: ShapeAnimation;
+  /** The callout's words. */
+  text?: string;
+}
+
+export type RedactionStyle = "blur" | "pixelate" | "solid";
+
+/** Where a followed area is at one moment: timeline seconds, box corner in percent. */
+export interface RedactionKeyframe {
+  time: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * A hidden area over the screen recording. The box is in percent of the
+ * video picture; with `track`, it moves with the page as it scrolls.
+ */
+export interface Redaction {
+  id: string;
+  label: string;
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  style: RedactionStyle;
+  /** 1–100: how strong the blur or how big the pixels are. */
+  strength: number;
+  follow: boolean;
+  track?: RedactionKeyframe[] | null;
+  /** Off keeps the area in the project without hiding anything. */
+  enabled?: boolean;
+}
+
+export type BrandKitPart = "watermark" | "intro" | "outro" | "lower_third";
+
+/** A name card in the lower-left corner: brand-colour bar, name and role. */
+export interface LowerThird {
+  start: number;
+  end: number;
+  name: string;
+  role: string;
+  /** The brand colour of the bar. */
+  color: string;
+  fontFamily?: TextFontFamily;
+}
+
+/** Clips the brand kit added, so they can be found and taken out again. */
+export interface BrandParts {
+  introSegmentId: string | null;
+  outroSegmentId: string | null;
+}
+
+export interface PendingBrandKit {
+  requestId: string;
+  parts: BrandKitPart[];
 }
 
 export interface ScreenPositionState { x: number; y: number; scale: number }
@@ -136,6 +379,29 @@ export interface EditorStateSnapshot {
   subtitles: SubtitleSegment[];
   /** Optional so schema-v2 projects saved before text overlays still load. */
   textOverlays?: TextOverlay[];
+  /** Optional so projects saved before markers still load. */
+  markers?: TimelineMarker[];
+  watermark?: Watermark | null;
+  redactions?: Redaction[];
+  shapeOverlays?: ShapeOverlay[];
+  voiceCleanup?: VoiceCleanup;
+  musicDucking?: MusicDucking;
+  /** Colour for every video clip without its own. */
+  color?: ColorSettings;
+  colorLuts?: ColorLut[];
+  /** Subtitles in other languages, on the original timing. */
+  subtitleTranslations?: SubtitleTranslation[];
+  /** The language shown in the preview and burned in; null for the original. */
+  subtitleShownLanguage?: string | null;
+  /** Word timings kept for Edit by transcript; created on the first cut. */
+  transcript?: Transcript | null;
+  /** Click effects and shortcut pills from the recorded pointer data. */
+  cursor?: CursorSettings | null;
+  canvas?: CanvasSettings | null;
+  keyframes?: Keyframe[];
+  videoTracks?: VideoTrackSettings[];
+  lowerThird?: LowerThird | null;
+  brandParts?: BrandParts;
   subtitleLanguage: string | null;
   subtitleStyle: SubtitleStyle;
   layoutMode: LayoutMode;
@@ -161,6 +427,7 @@ export interface EditorStateSnapshot {
   previewZoom?: number;
   pendingMediaImport?: PendingMediaImport | null;
   pendingMusicGeneration?: PendingMusicGeneration | null;
+  pendingBrandKit?: PendingBrandKit | null;
 }
 
 export interface EditorImportRecord {
@@ -194,7 +461,17 @@ export interface EditorDocument {
  * separately before claiming that a particular exporter renders them.
  */
 export type EditorEditOperation =
-  | { type: "remove_ranges"; ranges: Array<{ start: number; end: number }>; ripple: true }
+  | {
+      type: "remove_ranges";
+      ranges: Array<{ start: number; end: number }>;
+      ripple: true;
+      /** Background music keeps playing through each cut and just ends sooner. */
+      keepBackgroundAudio?: boolean;
+    }
+  /** Cuts every silence of at least minDuration seconds, keeping padding next to speech. */
+  | { type: "remove_pauses"; minDuration: number; padding?: number }
+  /** Cuts the chosen filler words, using the transcript's word timings. */
+  | { type: "remove_filler_words"; words: FillerWordKey[] }
   | { type: "split_clip"; segmentId: string; at: number }
   | { type: "trim_clip"; segmentId: string; timelineStart?: number; timelineEnd?: number }
   | { type: "delete_clip"; segmentId: string; ripple: boolean }
@@ -203,6 +480,22 @@ export type EditorEditOperation =
   | { type: "set_audio"; itemId: string; gainDb: number; muted: boolean }
   | { type: "set_audio_lane"; lane: number; gainDb: number; muted: boolean }
   | { type: "set_master_volume"; volume: number }
+  | { type: "set_voice_cleanup"; noise?: boolean; noiseAmount?: number; loudness?: boolean; target?: LoudnessTarget; segmentId?: string }
+  | { type: "set_music_ducking"; enabled?: boolean; amount?: number }
+  | {
+    type: "set_color";
+    /** One clip; otherwise the whole video. */
+    segmentId?: string;
+    look?: "none" | "clean" | "warm" | "cool" | "mono" | "punchy";
+    brightness?: number;
+    contrast?: number;
+    saturation?: number;
+    temperature?: number;
+    vignette?: number;
+    lut?: string | null;
+    /** Back to the original colours (a clip then follows the whole video again). */
+    reset?: boolean;
+  }
   | { type: "set_background_audio"; itemIds: string[] }
   | { type: "set_layout"; layoutMode: LayoutMode }
   | {
@@ -228,7 +521,63 @@ export type EditorEditOperation =
     }
   | { type: "set_text_overlay"; overlay: TextOverlay }
   | { type: "remove_text_overlay"; id: string }
-  | { type: "set_subtitle_preferences"; language?: string | null; style?: SubtitleStyle }
+  | { type: "set_subtitle_preferences"; language?: string | null; style?: SubtitleStyle; shownLanguage?: string | null }
+  | { type: "translate_subtitles"; language: string; name?: string; lines: Array<{ id: string; text: string }> }
+  | { type: "remove_subtitle_language"; language: string }
+  | { type: "cut_words"; cuts: Array<{ sentenceId: string; fromWord?: number; toWord?: number }> }
+  | { type: "restore_words"; sentenceIds?: string[] }
+  /** How clicks and shortcuts from the recorded pointer data show in the video. */
+  | { type: "set_cursor"; clickEffect?: ClickEffect; clickColor?: string; showShortcuts?: boolean }
+  /** Zooms that follow the recorded clicks; replaces earlier click zooms. */
+  | { type: "zoom_on_clicks"; depth: 1.5 | 2 | 2.5 }
+  | { type: "set_canvas_shape"; shape: CanvasShape }
+  | {
+      type: "set_keyframes";
+      target: KeyframeTarget;
+      /** Added or replaced (same property and time). */
+      keyframes: Array<{ property: KeyframeProperty; time: number; value: number; easing?: KeyframeEasing }>;
+      /** Clear the target's other keyframes for these properties first. */
+      replace?: boolean;
+    }
+  | { type: "remove_keyframes"; target: KeyframeTarget; property?: KeyframeProperty; times?: number[] }
+  | { type: "add_video_track" }
+  | {
+      type: "move_clip_to_track";
+      /** An existing clip to move; or itemId to add a new clip of that media. */
+      segmentId?: string;
+      itemId?: string;
+      /** 1 is Video 1, the main video; 2 and up are drawn over it. */
+      track: number;
+      start?: number;
+      end?: number;
+      sourceStart?: number;
+    }
+  | {
+      type: "set_clip_placement";
+      segmentId: string;
+      corner?: ClipCorner;
+      size?: "small" | "medium" | "large";
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      fit?: "cover" | "contain";
+      shape?: ClipShape;
+      border?: boolean;
+      entrance?: ClipEntrance;
+    }
+  | { type: "set_video_track"; track: number; hidden?: boolean; locked?: boolean }
+  | {
+      type: "set_screen_crop";
+      /** A shape other than 16:9; defaults to the current canvas shape. */
+      shape?: Exclude<CanvasShape, "wide">;
+      screen?: ScreenFraming;
+      x?: number;
+      camera?: CanvasCamera;
+      smoothing?: number;
+      /** Replaces the framing points. With screen "follow" and no points, they come from the pointer. */
+      points?: FramingPoint[];
+    }
   | {
       type: "set_editor_view";
       previewQuality?: PreviewQuality;
@@ -266,7 +615,22 @@ export type EditorEditOperation =
   | { type: "remove_transition"; fromSegmentId: string; toSegmentId: string }
   | { type: "replace_subtitles"; language: string | null; style: SubtitleStyle; segments: SubtitleSegment[] }
   | { type: "update_subtitle"; id: string; start?: number; end?: number; text?: string }
-  | { type: "set_export_range"; start: number; end: number };
+  | { type: "set_export_range"; start: number; end: number }
+  | { type: "set_marker"; marker: TimelineMarker }
+  | { type: "remove_marker"; id: string }
+  /** Replaces every chapter with these, after checking them against YouTube's rules. */
+  | { type: "set_chapters"; chapters: Array<{ time: number; title: string }> }
+  /** Hides an area of the screen recording. */
+  | { type: "add_redaction"; redaction: Omit<Redaction, "track"> }
+  /** Changes a hidden area; moving or resizing it clears its tracked path. */
+  | { type: "update_redaction"; id: string; changes: Partial<Omit<Redaction, "id" | "track">> }
+  | { type: "remove_redaction"; id: string }
+  | { type: "set_shape_overlay"; shape: ShapeOverlay }
+  | { type: "remove_shape_overlay"; id: string }
+  /** Asks the open editor to add parts of the saved brand kit. */
+  | { type: "apply_brand_kit"; parts?: BrandKitPart[] }
+  /** Sets or changes the watermark; importId null removes it. */
+  | { type: "set_watermark"; importId?: string | null; corner?: WatermarkCorner; opacity?: number; size?: number };
 
 export interface EditorEditResult {
   state: EditorStateSnapshot;

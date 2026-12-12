@@ -29,15 +29,46 @@ export type {
   TextAnimation,
   TextFontFamily,
   TextOverlay,
+  TimelineMarker,
   TimelineSegment,
   TimelineTrackKind,
   VideoCornerStyle,
+  LowerThird,
+  Redaction,
+  RedactionStyle,
+  ShapeAnimation,
+  ShapeKind,
+  ShapeOverlay,
+  LoudnessTarget,
+  MusicDucking,
+  VoiceCleanup,
+  ColorLut,
+  ColorSettings,
+  Watermark,
   ZoomEasing,
   ZoomEffect,
   ZoomSpeed
 } from "../../shared/editor-domain";
 
 export type MediaPanel = "all" | "video" | "audio" | "image";
+
+/** Clean up audio settings; null until the user turns something on. */
+/** Colour for the whole video, and the .cube LUTs imported into the project. */
+/** Subtitles in other languages, and the one the preview shows (null: the original). */
+export type TranslationState = {
+  translations: import("../../shared/editor-domain").SubtitleTranslation[];
+  shown: string | null;
+};
+
+export type ColorState = {
+  color: import("../../shared/editor-domain").ColorSettings | null;
+  luts: import("../../shared/editor-domain").ColorLut[];
+};
+
+export type AudioCleanupState = {
+  voice: import("../../shared/editor-domain").VoiceCleanup | null;
+  ducking: import("../../shared/editor-domain").MusicDucking | null;
+};
 export type EditorTool =
   | "media"
   | "layout"
@@ -45,7 +76,12 @@ export type EditorTool =
   | "music"
   | "assistant"
   | "zoom"
+  | "cursor"
+  | "animate"
   | "speed"
+  | "cleanup"
+  | "markers"
+  | "hide"
   | "transitions"
   | "subtitles"
   | "text"
@@ -88,6 +124,10 @@ export type TimelineLaneId =
   | "speed"
   | "subtitles"
   | "text"
+  | "hide"
+  | "framing"
+  | `keyframes:${string}`
+  | `overlay:${number}`
   | `audio:${number}`;
 
 /** Time and lane span painted by a mouse marquee gesture on the timeline. */

@@ -18,6 +18,10 @@ export type EditorShortcutsParams = {
   splitAtPlayhead: (segmentId: string | null, time: number) => void;
   togglePlayback: () => void;
   deleteSelected: (options?: { linked?: boolean }) => void;
+  /** M: drop a marker at the playhead. */
+  addMarker?: () => void;
+  /** Alt+Left / Alt+Right: jump to the previous or next marker. */
+  jumpMarker?: (direction: 1 | -1) => void;
 };
 
 /**
@@ -136,6 +140,13 @@ export function useEditorShortcuts(params: EditorShortcutsParams) {
         return;
       }
 
+      // M drops a marker at the playhead, even while playing.
+      if (key === "m" && !accel && !event.altKey && !event.shiftKey && p.addMarker) {
+        event.preventDefault();
+        if (!event.repeat) p.addMarker();
+        return;
+      }
+
       if (isInteractive) {
         return;
       }
@@ -157,6 +168,10 @@ export function useEditorShortcuts(params: EditorShortcutsParams) {
 
         event.preventDefault();
         const direction = event.key === "ArrowRight" ? 1 : -1;
+        if (event.altKey && p.jumpMarker) {
+          p.jumpMarker(direction);
+          return;
+        }
         const step = accel ? 60 : event.shiftKey ? 10 : 1;
         seekBy(direction * step);
         return;

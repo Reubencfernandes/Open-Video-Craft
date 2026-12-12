@@ -1,5 +1,5 @@
 /**
- * Stores user-supplied cloud provider API keys (Cohere, Gemini) plus the
+ * Stores user-supplied cloud provider API keys (Cohere, Gemini, OpenAI) plus the
  * speech-to-text provider preference in userData/provider-keys.json. Keys are
  * encrypted with Electron safeStorage when the OS keychain is available and
  * are never handed to the renderer — views only expose hasXKey booleans.
@@ -49,6 +49,7 @@ interface ProviderKeysFile {
   sttProvider: SttProviderId;
   cohere: (StoredKey & { language: string }) | null;
   gemini: StoredKey | null;
+  openai: StoredKey | null;
   updatedAt: string;
 }
 
@@ -76,6 +77,7 @@ export class ProviderKeysManager {
       sttProvider: file.sttProvider,
       hasCohereKey: Boolean(file.cohere?.apiKey),
       hasGeminiKey: Boolean(file.gemini?.apiKey),
+      hasOpenAiKey: Boolean(file.openai?.apiKey),
       cohereLanguage: file.cohere?.language ?? "en",
       encryptionAvailable: this.encryptionAvailable()
     };
@@ -115,6 +117,12 @@ export class ProviderKeysManager {
       file.gemini = this.encryptKey(request.geminiApiKey.trim());
     }
 
+    if (request.openaiApiKey === null) {
+      file.openai = null;
+    } else if (typeof request.openaiApiKey === "string" && request.openaiApiKey.trim()) {
+      file.openai = this.encryptKey(request.openaiApiKey.trim());
+    }
+
     file.updatedAt = new Date().toISOString();
     await writeJsonFileAtomic(this.settingsPath(), file);
     return this.getView();
@@ -133,6 +141,11 @@ export class ProviderKeysManager {
   async getGeminiKey(): Promise<string | null> {
     const file = await this.readFile();
     return file.gemini ? this.decryptKey(file.gemini) : null;
+  }
+
+  async getOpenAiKey(): Promise<string | null> {
+    const file = await this.readFile();
+    return file.openai ? this.decryptKey(file.openai) : null;
   }
 
   private encryptionAvailable(): boolean {
@@ -189,6 +202,7 @@ export class ProviderKeysManager {
             }
           : null,
         gemini: isStoredKey(parsed.gemini) ? { apiKey: parsed.gemini.apiKey, keyEncryption: parsed.gemini.keyEncryption } : null,
+        openai: isStoredKey(parsed.openai) ? { apiKey: parsed.openai.apiKey, keyEncryption: parsed.openai.keyEncryption } : null,
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString()
       };
     } catch {
@@ -197,6 +211,7 @@ export class ProviderKeysManager {
         sttProvider: "whisper-local",
         cohere: null,
         gemini: null,
+        openai: null,
         updatedAt: new Date().toISOString()
       };
     }

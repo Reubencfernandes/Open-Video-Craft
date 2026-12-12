@@ -79,7 +79,7 @@ export function ZoomTargetPanel(props: {
         {effect ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute size-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 shadow-[0_5px_18px_rgb(239_68_68_/_0.48)]"
+            className="pointer-events-none absolute size-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500"
             data-zoom-target-dot
             style={{
               left: `${effect.targetX}%`,

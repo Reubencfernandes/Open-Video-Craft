@@ -3,7 +3,7 @@
  * asset grid with a tile-size footer.
  */
 import { useMemo, useState, type DragEvent } from "react";
-import { Plus, Search, Upload, X } from "lucide-react";
+import { LayoutGrid, Plus, Search, Square, Upload, X } from "lucide-react";
 import { AssetCard } from "../AssetCard";
 import { mediaDragType } from "../types";
 import type { EditorMediaItem, MediaPanel as MediaPanelTab } from "../types";
@@ -172,19 +172,28 @@ export function MediaPanel(props: {
         ) : null}
       </div>
 
-      <div className="flex flex-none items-center justify-between gap-3 border-t border-white/[0.06] px-0.5 pt-2 text-[0.7rem] font-medium text-neutral-400">
+      <div className="flex flex-none items-center justify-between gap-3 px-0.5 pt-1 text-[0.7rem] font-semibold text-neutral-400">
         <span className="truncate">Total {props.visibleMedia.length}</span>
-        <input
-          className="h-1 w-24 flex-none cursor-pointer accent-white"
-          type="range"
-          min={80}
-          max={160}
-          step={4}
-          value={tileSize}
-          title="Thumbnail size"
-          aria-label="Thumbnail size"
-          onChange={(event) => setTileSize(Number(event.target.value))}
-        />
+        <label className="flex h-8 w-[9.25rem] flex-none items-center gap-2.5 text-neutral-400" title="Thumbnail size">
+          <LayoutGrid className="flex-none" size={12} />
+          <span className="relative flex h-8 flex-1 items-center" data-thumbnail-size-slider>
+            <span aria-hidden="true" className="relative h-1 flex-1 rounded-full bg-white/[0.14]">
+              <span className="absolute inset-y-0 left-0 rounded-full bg-white" style={{ width: `${((tileSize - 80) / 80) * 100}%` }} />
+              <span className="absolute top-1/2 -ml-[7px] -mt-[7px] size-3.5 rounded-full bg-white" style={{ left: `${((tileSize - 80) / 80) * 100}%` }} />
+            </span>
+            <input
+              className="absolute inset-0 m-0 size-full cursor-pointer opacity-0"
+              type="range"
+              min={80}
+              max={160}
+              step={4}
+              value={tileSize}
+              aria-label="Thumbnail size"
+              onChange={(event) => setTileSize(Number(event.target.value))}
+            />
+          </span>
+          <Square className="flex-none" size={14} />
+        </label>
       </div>
     </div>
   );

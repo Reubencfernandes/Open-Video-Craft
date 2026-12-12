@@ -67,7 +67,7 @@ export function ChangelogDialog(props: { open: boolean; onClose: () => void }) {
               <ul className="m-0 mt-2 grid list-none gap-2.5 p-0">
                 {latestRelease.changes.map((change) => (
                   <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-2.5 text-xs leading-5 text-neutral-400" key={change}>
-                    <span className="mt-1 grid size-4 place-items-center rounded-full bg-[#ff4b93]/10 text-[#ff6ba5]">
+                    <span className="mt-1 grid size-4 place-items-center rounded-full bg-[#ff4b4b]/10 text-[#ff6b6b]">
                       <Check size={10} strokeWidth={2.6} />
                     </span>
                     <span>{change}</span>

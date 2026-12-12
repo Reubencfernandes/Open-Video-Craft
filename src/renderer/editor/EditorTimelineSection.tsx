@@ -1,6 +1,9 @@
 /**
  * Visibility wrapper that mounts the Timeline and forwards its props.
  */
+import type { TimelineHideLaneProps } from "./TimelineHideLane";
+import type { TimelineShapeClipsProps } from "./TimelineShapeClips";
+import type { ContextMenuAudioCleanup, ContextMenuColorActions } from "./TimelineChrome";
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
@@ -16,6 +19,7 @@ import type {
   SpeedEffect,
   SubtitleSegment,
   TextOverlay,
+  TimelineMarker,
   TimelineContextMenu,
   TimelineMediaClip,
   TimelineRangeSelection,
@@ -64,6 +68,13 @@ export function EditorTimelineSection(props: {
   subtitleProcessing: boolean;
   subtitleProcessingRanges: SubtitleActivityRange[];
   textOverlays: TextOverlay[];
+  markers: TimelineMarker[];
+  onMarkerClick: (marker: TimelineMarker) => void;
+  hideLane?: TimelineHideLaneProps;
+  framingLane?: import("./TimelineFramingLane").TimelineFramingLaneProps | null;
+  keyframeLanes?: import("./TimelineKeyframeLane").TimelineKeyframeLaneProps[];
+  overlayLanes?: Omit<import("./TimelineOverlayLanes").TimelineOverlayLanesProps, "dropActive">;
+  shapeClips?: TimelineShapeClipsProps;
   selectedSegmentId: string | null;
   selectedSegmentIds: string[];
   linkedSegmentIds?: string[];
@@ -73,6 +84,8 @@ export function EditorTimelineSection(props: {
   selectedSubtitleId: string | null;
   selectedTextOverlayId: string | null;
   contextMenu: TimelineContextMenu;
+  contextMenuCleanup?: ContextMenuAudioCleanup | null;
+  contextMenuColor?: ContextMenuColorActions | null;
   canSplitAtContextMenu: boolean;
   canSplitAtPlayhead: boolean;
   onTogglePlayback: () => void;
@@ -166,6 +179,13 @@ export function EditorTimelineSection(props: {
       subtitleProcessing={props.subtitleProcessing}
       subtitleProcessingRanges={props.subtitleProcessingRanges}
       textOverlays={props.textOverlays}
+      markers={props.markers}
+      onMarkerClick={props.onMarkerClick}
+      hideLane={props.hideLane}
+      framingLane={props.framingLane}
+      keyframeLanes={props.keyframeLanes}
+      overlayLanes={props.overlayLanes}
+      shapeClips={props.shapeClips}
       selectedSegmentId={props.selectedSegmentId}
       selectedSegmentIds={props.selectedSegmentIds}
       linkedSegmentIds={props.linkedSegmentIds}
@@ -175,6 +195,8 @@ export function EditorTimelineSection(props: {
       selectedSubtitleId={props.selectedSubtitleId}
       selectedTextOverlayId={props.selectedTextOverlayId}
       contextMenu={props.contextMenu}
+      contextMenuCleanup={props.contextMenuCleanup}
+      contextMenuColor={props.contextMenuColor}
       canSplitAtContextMenu={props.canSplitAtContextMenu}
       canSplitAtPlayhead={props.canSplitAtPlayhead}
       onTogglePlayback={props.onTogglePlayback}

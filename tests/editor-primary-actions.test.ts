@@ -143,7 +143,7 @@ describe("editor primary actions", () => {
     expect(subtitlesHtml).toContain("Add subtitle");
   });
 
-  it("uses the glowing API-key pill for cloud subtitle setup", () => {
+  it("uses the neutral API-key pill for cloud subtitle setup", () => {
     const html = renderToStaticMarkup(createElement(SubtitlesPanel, {
       sttStatus: "idle",
       sttDownloadProgress: null,
@@ -153,6 +153,7 @@ describe("editor primary actions", () => {
         sttProvider: "gemini",
         hasCohereKey: false,
         hasGeminiKey: false,
+        hasOpenAiKey: false,
         cohereLanguage: "en",
         encryptionAvailable: true
       },
@@ -177,8 +178,8 @@ describe("editor primary actions", () => {
     expect(html).toContain("data-api-key-prompt");
     expect(html).toContain("Add your Gemini API key to use this model");
     expect(html).toContain("rounded-full");
-    expect(html).toContain("border-cyan-300/70");
-    expect(html).not.toContain("border-amber-300/70");
+    expect(html).toContain("bg-white/[0.07]");
+    expect(html).not.toMatch(/border-cyan|border-amber-300\/70|0_0_14px/);
   });
 
   it("shows the zoom focus as one large solid red dot", () => {
@@ -236,7 +237,7 @@ describe("editor primary actions", () => {
     }));
 
     expect(html).toContain("data-subtitle-timeline");
-    expect(html).toContain("00:03.000 — 00:07.000");
+    expect(html).toContain("00:03.000 – 00:07.000");
     expect(html).toContain('data-active-subtitle="true"');
     expect(html).toContain('aria-current="true"');
     expect(html).toContain('aria-expanded="true"');

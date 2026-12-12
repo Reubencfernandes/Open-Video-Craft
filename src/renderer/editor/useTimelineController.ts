@@ -85,6 +85,7 @@ type UseTimelineControllerParams = {
   setSpeedEffects: Dispatch<SetStateAction<SpeedEffect[]>>;
   setSubtitleLanguage: Dispatch<SetStateAction<string | null>>;
   setSubtitles: Dispatch<SetStateAction<SubtitleSegment[]>>;
+  onNewSubtitles?: () => void;
   setTextOverlays: Dispatch<SetStateAction<TextOverlay[]>>;
   setTimelineContextMenu: Dispatch<SetStateAction<TimelineContextMenu>>;
   setTimelineRangeSelection: Dispatch<SetStateAction<TimelineRangeSelection | null>>;
@@ -104,6 +105,12 @@ type UseTimelineControllerParams = {
   timelineSegments: TimelineSegment[];
   togglePlayback: () => void;
   updateMediaDuration: (itemId: string, duration: number | null) => void;
+  /** Called after undo or redo moves the timeline from one state to another. */
+  onTimelineHistoryStep?: (from: TimelineSegment[], to: TimelineSegment[]) => void;
+  addMarker?: () => void;
+  /** Deletes a selected shape or hidden area; true when it handled the key. */
+  deleteSelectedExtra?: () => boolean;
+  jumpMarker?: (direction: 1 | -1) => void;
   updateTextOverlay: (id: string, updates: Partial<TextOverlay>) => void;
   zoomEffects: ZoomEffect[];
 };
@@ -137,7 +144,8 @@ export function useTimelineController(params: UseTimelineControllerParams) {
     timelineEditableItems: params.timelineEditableItems,
     timelineRenderDuration: params.timelineRenderDuration,
     timelineSegments: params.timelineSegments,
-    updateMediaDuration: params.updateMediaDuration
+    updateMediaDuration: params.updateMediaDuration,
+    onTimelineHistoryStep: params.onTimelineHistoryStep
   });
 
   const effects = useEditorEffects({
@@ -167,7 +175,8 @@ export function useTimelineController(params: UseTimelineControllerParams) {
     setError: params.setError,
     setSelectedSubtitleId: params.setSelectedSubtitleId,
     setSubtitleLanguage: params.setSubtitleLanguage,
-    setSubtitles: params.setSubtitles
+    setSubtitles: params.setSubtitles,
+    onNewSubtitles: params.onNewSubtitles
   });
 
   const drags = useTimelineDragInteractions({
@@ -238,6 +247,7 @@ export function useTimelineController(params: UseTimelineControllerParams) {
   function deleteSelectedTimelineItems(options: { linked?: boolean } = {}) {
     const selection = params.timelineRangeSelection;
     if (!selection) {
+      if (params.deleteSelectedExtra?.()) return;
       if (params.selectedTimelineSegmentIds.length > 0 || params.selectedTimelineSegmentId) {
         editing.deleteSelectedTimelineSegment(options);
         return;
@@ -334,7 +344,9 @@ export function useTimelineController(params: UseTimelineControllerParams) {
     pasteClip: clipboard.pasteTimelineSegment,
     splitAtPlayhead: editing.splitTimelineSegment,
     togglePlayback: params.togglePlayback,
-    deleteSelected: deleteSelectedTimelineItems
+    deleteSelected: deleteSelectedTimelineItems,
+    addMarker: params.addMarker,
+    jumpMarker: params.jumpMarker
   });
 
   return {
@@ -348,6 +360,7 @@ export function useTimelineController(params: UseTimelineControllerParams) {
     beginTimelineClipTrim: drags.beginTimelineClipTrim,
     beginTimelineScrub: drags.beginTimelineScrub,
     beginZoomClipDrag: drags.beginZoomClipDrag,
+    commitTimelineSegments: editing.commitTimelineSegments,
     deleteSelectedTimelineSegment: deleteSelectedTimelineItems,
     deleteTimelineSegment: editing.deleteTimelineSegment,
     endTimelineScrub: drags.endTimelineScrub,
