@@ -4,6 +4,10 @@
  * lives in EditorView's hooks.
  */
 import { useMemo, useState } from "react";
+import { mediaDragType } from "./types";
+import { TimelineOverlayLanes, type TimelineOverlayLanesProps } from "./TimelineOverlayLanes";
+import type { TimelineHideLaneProps } from "./TimelineHideLane";
+import type { TimelineShapeClipsProps } from "./TimelineShapeClips";
 import type {
   DragEvent as ReactDragEvent,
   MouseEvent as ReactMouseEvent,
@@ -19,6 +23,7 @@ import {
   TimelineRuler,
   TimelineToolbar
 } from "./TimelineChrome";
+import type { ContextMenuAudioCleanup, ContextMenuColorActions } from "./TimelineChrome";
 import { TimelineTracks } from "./TimelineTracks";
 import { isTimelineTimedItemInRange } from "./timeline-utils";
 import { formatSeconds } from "./utils";
@@ -34,6 +39,7 @@ import type {
   SpeedEffect,
   SubtitleSegment,
   TextOverlay,
+  TimelineMarker,
   TimelineContextMenu,
   TimelineMediaClip,
   TimelineRangeSelection,
@@ -95,6 +101,13 @@ export function Timeline(props: {
   subtitleProcessing?: boolean;
   subtitleProcessingRanges?: SubtitleActivityRange[];
   textOverlays: TextOverlay[];
+  markers?: TimelineMarker[];
+  onMarkerClick?: (marker: TimelineMarker) => void;
+  hideLane?: TimelineHideLaneProps;
+  framingLane?: import("./TimelineFramingLane").TimelineFramingLaneProps | null;
+  keyframeLanes?: import("./TimelineKeyframeLane").TimelineKeyframeLaneProps[];
+  overlayLanes?: Omit<TimelineOverlayLanesProps, "dropActive">;
+  shapeClips?: TimelineShapeClipsProps;
   selectedSegmentId: string | null;
   selectedSegmentIds: string[];
   /** Recording audio that follows the selected picture (highlighted, not selected). */
@@ -105,6 +118,8 @@ export function Timeline(props: {
   selectedSubtitleId: string | null;
   selectedTextOverlayId: string | null;
   contextMenu: TimelineContextMenu;
+  contextMenuCleanup?: ContextMenuAudioCleanup | null;
+  contextMenuColor?: ContextMenuColorActions | null;
   canSplitAtContextMenu: boolean;
   canSplitAtPlayhead: boolean;
   onTogglePlayback: () => void;
@@ -160,6 +175,7 @@ export function Timeline(props: {
     [props.videoClips]
   );
   const [transitionDropKey, setTransitionDropKey] = useState<string | null>(null);
+  const [mediaDragging, setMediaDragging] = useState(false);
   const rangeTimedItemCount = props.rangeSelection
     ? props.zoomEffects.filter((item) =>
         isTimelineTimedItemInRange(props.rangeSelection, "zoom", item.start, item.end)
@@ -194,6 +210,7 @@ export function Timeline(props: {
 
   function handleBodyDragOver(event: ReactDragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes(transitionDragType)) {
+      if (event.dataTransfer.types.includes(mediaDragType) && !mediaDragging) setMediaDragging(true);
       props.onBodyDragOver(event);
       return;
     }
@@ -203,6 +220,7 @@ export function Timeline(props: {
   }
 
   function handleBodyDrop(event: ReactDragEvent<HTMLDivElement>) {
+    setMediaDragging(false);
     if (!event.dataTransfer.types.includes(transitionDragType)) {
       props.onBodyDrop(event);
       return;
@@ -238,7 +256,7 @@ export function Timeline(props: {
         onPointerCancel={props.onResizePointerUp}
         onDoubleClick={props.onResizeDoubleClick}
       >
-        <span className="h-1 w-16 rounded-full bg-white/[0.2] shadow-[0_1px_8px_rgb(0_0_0_/_0.35)] transition-all group-hover:w-20 group-hover:bg-white/55 group-active:bg-white/75" />
+        <span className="h-1 w-16 rounded-full bg-white/[0.2] transition-all group-hover:w-20 group-hover:bg-white/55 group-active:bg-white/75" />
       </button>
 
       {/* Horizontal-zoom viewport: the ruler and track body grow past 100% and
@@ -277,7 +295,12 @@ export function Timeline(props: {
             onPointerUp={props.onRulerPointerUp}
             onPointerCancel={props.onRulerPointerCancel}
           >
-            <TimelineRuler duration={props.renderDuration} zoom={props.timelineZoom} />
+            <TimelineRuler
+              duration={props.renderDuration}
+              zoom={props.timelineZoom}
+              markers={props.markers}
+              onMarkerClick={props.onMarkerClick}
+            />
           </div>
 
           {/* The body owns scrubbing, clip move/trim drags and asset drag & drop.
@@ -302,6 +325,7 @@ export function Timeline(props: {
             onDragLeave={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                 setTransitionDropKey(null);
+                setMediaDragging(false);
               }
             }}
             onDrop={handleBodyDrop}
@@ -315,7 +339,14 @@ export function Timeline(props: {
           onPointerUp={props.onBodyPointerUp}
         />
 
+        {props.overlayLanes ? (
+          <TimelineOverlayLanes {...props.overlayLanes} dropActive={mediaDragging} renderDuration={props.renderDuration} />
+        ) : null}
         <TimelineTracks
+          hideLane={props.hideLane}
+          framingLane={props.framingLane}
+          keyframeLanes={props.keyframeLanes}
+          shapeClips={props.shapeClips}
           renderDuration={props.renderDuration}
           videoClips={props.videoClips}
           audioTracks={props.audioTracks}
@@ -379,6 +410,8 @@ export function Timeline(props: {
           canDelete={Boolean(props.contextMenu.segmentId)}
           onSplit={props.onContextMenuSplit}
           onDelete={props.onContextMenuDelete}
+          audioCleanup={props.contextMenuCleanup}
+          colorActions={props.contextMenuColor}
         />
       ) : null}
     </section>

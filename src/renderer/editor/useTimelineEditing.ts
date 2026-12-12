@@ -68,6 +68,8 @@ type UseTimelineEditingParams = {
   timelineRenderDuration: number;
   timelineSegments: TimelineSegment[];
   updateMediaDuration: (itemId: string, duration: number | null) => void;
+  /** Called after undo or redo moves the timeline from one state to another. */
+  onTimelineHistoryStep?: (from: TimelineSegment[], to: TimelineSegment[]) => void;
 };
 
 // Split ids keep the load-bearing "itemId:segment-" prefix of their source.
@@ -238,10 +240,15 @@ export function useTimelineEditing(params: UseTimelineEditingParams) {
   // ---------------------------------------------------------------------------
 
   // All segment edits flow through here so each change lands on the undo stack.
-  function commitTimelineSegments(updater: (segments: TimelineSegment[]) => TimelineSegment[]) {
+  // keepEqual: an edit to the rest of the project (keyframes, cursor, canvas)
+  // hands back a copy of the same clips so it still gets its own undo step.
+  function commitTimelineSegments(
+    updater: (segments: TimelineSegment[]) => TimelineSegment[],
+    options: { keepEqual?: boolean } = {}
+  ) {
     setTimelineSegments((current) => {
       const next = updater(current);
-      if (areTimelineSegmentsEqual(current, next)) {
+      if (next === current || (!options.keepEqual && areTimelineSegmentsEqual(current, next))) {
         return current;
       }
 
@@ -262,6 +269,7 @@ export function useTimelineEditing(params: UseTimelineEditingParams) {
     setTimelineRedoStack((stack) => [timelineSegments, ...stack.slice(0, 49)]);
     scheduleTimelinePlaybackSync(previous);
     setTimelineSegments(previous);
+    params.onTimelineHistoryStep?.(timelineSegments, previous);
     setSelectedTimelineSegmentId(null);
     setSelectedTimelineSegmentIds([]);
     setTimelineRangeSelection(null);
@@ -277,6 +285,7 @@ export function useTimelineEditing(params: UseTimelineEditingParams) {
     setTimelineUndoStack((stack) => [...stack.slice(-49), timelineSegments]);
     scheduleTimelinePlaybackSync(next);
     setTimelineSegments(next);
+    params.onTimelineHistoryStep?.(timelineSegments, next);
     setSelectedTimelineSegmentId(null);
     setSelectedTimelineSegmentIds([]);
     setTimelineRangeSelection(null);

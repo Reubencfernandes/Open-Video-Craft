@@ -13,6 +13,7 @@ import type {
 } from "../shared/types";
 import { HomeActionCard } from "./home/HomeActionCard";
 import { ChangelogDialog } from "./home/ChangelogDialog";
+import { BrandKitDialog } from "./home/BrandKitDialog";
 import { HomeHeader } from "./home/HomeHeader";
 import { HomeSidebar } from "./home/HomeSidebar";
 import { RecentProjectsSection } from "./home/RecentProjectsSection";
@@ -34,6 +35,7 @@ export function App() {
   const [recentProjectsLoading, setRecentProjectsLoading] = useState(true);
   const [projectSearch, setProjectSearch] = useState("");
   const [changelogOpen, setChangelogOpen] = useState(false);
+  const [brandKitOpen, setBrandKitOpen] = useState(false);
   const { appInfo, updateStatus, installUpdate } = useAppUpdateStatus();
 
   useEffect(() => {
@@ -182,24 +184,23 @@ export function App() {
         updateStatus={updateStatus}
         onInstallUpdate={() => void installUpdate()}
         onNewProject={() => void openEditor()}
-        onRecord={() => void openRecorder()}
-        onOpenEditor={() => void openEditor()}
         onContact={() => void openDiscordContact()}
         onOpenChangelog={() => setChangelogOpen(true)}
+        onOpenBrandKit={() => setBrandKitOpen(true)}
       />
 
-      <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-[#121214] shadow-[0_22px_70px_rgb(0_0_0_/_0.2)]">
+      <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl">
         <HomeHeader search={projectSearch} onSearchChange={setProjectSearch} />
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-5 pt-3 sm:px-5 xl:px-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-7 pt-3 sm:px-5 xl:px-7">
           <div className="grid min-w-0">
-            <div className="grid min-w-0 content-start gap-6">
+            <div className="grid min-w-0 content-start gap-7">
               <section className="grid gap-3" aria-labelledby="quick-start-title">
                 <div>
                   <h2 id="quick-start-title" className="m-0 text-base font-semibold text-white">Quick start</h2>
-                  <p className="m-0 mt-1 text-xs text-neutral-500">Choose how you want to begin.</p>
+                  <p className="m-0 mt-1 text-xs text-neutral-400">Choose how you want to begin.</p>
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-3">
                   <HomeActionCard icon={<Video size={21} />} title="Record" description="Capture your screen, camera, and voice." actionLabel="Start recording" disabled={busyAction !== null} onAction={() => void openRecorder()} />
                   <HomeActionCard icon={<Clapperboard size={21} />} title="Video editor" description="Start a new edit from imported media." actionLabel="Open editor" disabled={busyAction !== null} onAction={() => void openEditor()} />
                   <HomeActionCard icon={<FolderOpen size={21} />} title="Open project" description="Browse an existing project folder." actionLabel="Browse projects" disabled={busyAction !== null} onAction={() => void openExistingProject()} />
@@ -215,6 +216,7 @@ export function App() {
       </section>
       {errorMessage ? <FloatingNotification kind="error" title="We are so sorry!" message={errorMessage} onDismiss={() => setErrorMessage(null)} /> : null}
       <ChangelogDialog open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      <BrandKitDialog open={brandKitOpen} onClose={() => setBrandKitOpen(false)} />
     </main>
   );
 }

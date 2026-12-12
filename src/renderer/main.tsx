@@ -1,6 +1,6 @@
 /**
  * Renderer entry point: picks which view to mount (launcher, floating
- * recorder, editor, or permission guide) from the ?view= query param.
+ * recorder, editor, permission guide or speaker notes) from the ?view= query param.
  */
 import React from "react";
 import { createRoot } from "react-dom/client";
@@ -8,6 +8,7 @@ import { App } from "./App";
 import { EditorView } from "./EditorView";
 import { PermissionGuideOverlay } from "./PermissionGuideOverlay";
 import { RecorderController } from "./RecorderController";
+import { SpeakerNotesView } from "./recorder/SpeakerNotesView";
 import "tailwindcss/index.css";
 import "./styles.css";
 
@@ -16,12 +17,14 @@ const isTransparentView = view === "controller" || view === "permission-guide";
 document.documentElement.dataset.view = view;
 document.documentElement.className = isTransparentView
   ? "h-full w-full overflow-hidden bg-transparent"
-  : "h-full w-full overflow-hidden bg-[#121317]";
+  : view === "notes"
+    ? "h-full w-full overflow-hidden bg-[#141416]"
+    : "h-full w-full overflow-hidden bg-[#121317]";
 document.body.className =
   isTransparentView
     ? "m-0 h-full w-full overflow-hidden bg-transparent"
-    : view === "editor"
-      ? "m-0 h-full w-full overflow-hidden bg-[#121317]"
+    : view === "notes"
+      ? "m-0 h-full w-full overflow-hidden bg-[#141416]"
       : "m-0 h-full w-full overflow-hidden bg-[#121317]";
 
 const root = document.getElementById("root") as HTMLElement;
@@ -34,6 +37,8 @@ const component =
     <PermissionGuideOverlay />
   ) : view === "editor" ? (
     <EditorView />
+  ) : view === "notes" ? (
+    <SpeakerNotesView />
   ) : (
     <App />
   );

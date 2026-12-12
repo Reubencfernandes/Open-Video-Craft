@@ -17,6 +17,20 @@ import {
 } from "./recording-runtime";
 import { RecorderControllerView } from "./recorder/RecorderControllerView";
 import {
+  cameraBackgroundImageMaxSide,
+  cameraBackgroundStorageKey,
+  describeCameraBackground,
+  fitInside,
+  parseCameraBackgroundSettings,
+  type CameraBackgroundSettings
+} from "./recorder/camera-background";
+import {
+  applyCameraBackground,
+  canUseCameraBackground,
+  type CameraBackgroundSource,
+  type CameraBackgroundStatus
+} from "./recorder/camera-background-pipeline";
+import {
   audioMimeCandidates,
   createProjectDevices,
   createRecorders,
@@ -62,6 +76,12 @@ export function RecorderController() {
   const [project, setProject] = useState<ProjectView | null>(null);
   const [compact, setCompact] = useState(false);
   const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
+  const [cameraBackground, setCameraBackground] = useState<CameraBackgroundSettings>(readCameraBackground);
+  const [cameraBackgroundStatus, setCameraBackgroundStatus] = useState<CameraBackgroundStatus>({ kind: "idle" });
+  const [speakerNotesOpen, setSpeakerNotesOpen] = useState(false);
+  // Key combos are recorded only when the input helper is installed and the user turns them on.
+  const [shortcutCaptureSupported, setShortcutCaptureSupported] = useState(false);
+  const [captureShortcuts, setCaptureShortcuts] = useState(() => readFlag(captureShortcutsStorageKey));
 
   const screenStreamRef = useRef<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -77,6 +97,9 @@ export function RecorderController() {
   const stoppingRef = useRef(false);
   const failingRef = useRef(false);
   const abortStartupRef = useRef(false);
+  const cameraBackgroundSourceRef = useRef<CameraBackgroundSource>({ mode: cameraBackground.mode, image: null });
+  const cameraBackgroundAvailable = useMemo(() => canUseCameraBackground(), []);
+  const wantsCameraBackground = cameraBackgroundAvailable && cameraBackground.mode !== "none";
 
   const selectedSource = useMemo(
     () => sources.find((source) => source.id === selectedSourceId) ?? null,
@@ -234,6 +257,68 @@ export function RecorderController() {
     return () => window.clearInterval(timer);
   }, [state]);
 
+  // The camera background setting lives across sessions; the pipeline reads
+  // the ref on every frame, so blur and image switch without reopening the camera.
+  useEffect(() => {
+    try {
+      localStorage.setItem(cameraBackgroundStorageKey, JSON.stringify(cameraBackground));
+    } catch {
+      // Storage full or unavailable: the setting lasts for this session only.
+    }
+    cameraBackgroundSourceRef.current = { ...cameraBackgroundSourceRef.current, mode: cameraBackground.mode };
+    if (cameraBackground.mode === "none") setCameraBackgroundStatus({ kind: "idle" });
+  }, [cameraBackground]);
+
+  useEffect(() => {
+    const dataUrl = cameraBackground.image;
+    const replaceImage = (image: ImageBitmap | null) => {
+      const previous = cameraBackgroundSourceRef.current.image;
+      cameraBackgroundSourceRef.current = { ...cameraBackgroundSourceRef.current, image };
+      previous?.close();
+    };
+    if (!dataUrl) {
+      replaceImage(null);
+      return undefined;
+    }
+    let cancelled = false;
+    const image = new Image();
+    image.src = dataUrl;
+    void image.decode()
+      .then(() => createImageBitmap(image))
+      .then((bitmap) => {
+        if (cancelled) bitmap.close();
+        else replaceImage(bitmap);
+      })
+      .catch(() => {
+        if (!cancelled) setErrorMessage("Could not open the camera background image. Choose it again.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraBackground.image]);
+
+  useEffect(() => window.openVideoCraft.windows.onSpeakerNotesClosed(() => setSpeakerNotesOpen(false)), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.openVideoCraft.recording.inputCaptureSupport()
+      .then((supported) => {
+        if (!cancelled) setShortcutCaptureSupported(supported);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(captureShortcutsStorageKey, captureShortcuts ? "1" : "0");
+    } catch {
+      // The choice lasts for this session only.
+    }
+  }, [captureShortcuts]);
+
   // Live camera preview while idle: whenever the camera is enabled and a device
   // is chosen (and we are not mid-capture), open the camera so the user can see
   // and frame their face before recording. During capture the recording stream
@@ -263,9 +348,14 @@ export function RecorderController() {
         return;
       }
 
-      previewStream = acquired;
-      cameraStreamRef.current = acquired;
-      setCameraPreviewStream(acquired);
+      previewStream = wantsCameraBackground
+        ? applyCameraBackground(acquired, {
+          read: () => cameraBackgroundSourceRef.current,
+          onStatus: setCameraBackgroundStatus
+        })
+        : acquired;
+      cameraStreamRef.current = previewStream;
+      setCameraPreviewStream(previewStream);
     })();
 
     return () => {
@@ -276,7 +366,7 @@ export function RecorderController() {
       }
       setCameraPreviewStream((current) => (current === previewStream ? null : current));
     };
-  }, [cameraEnabled, selectedCameraId, cameraQuality, state]);
+  }, [cameraEnabled, selectedCameraId, cameraQuality, state, wantsCameraBackground]);
 
   async function chooseFolder() {
     const folder = await window.openVideoCraft.projects.chooseBaseDirectory();
@@ -301,6 +391,7 @@ export function RecorderController() {
         recorder.pause();
       }
     }
+    reportPointer("pause");
 
     activeRecordedMsRef.current = getCurrentRecordedDurationMs();
     activeSegmentStartedAtRef.current = null;
@@ -318,6 +409,7 @@ export function RecorderController() {
         recorder.resume();
       }
     }
+    reportPointer("resume");
 
     activeSegmentStartedAtRef.current = Date.now();
     setState("recording");
@@ -379,12 +471,18 @@ export function RecorderController() {
         setSystemAudioEnabled(false);
       }
 
-      const cameraStream = await getOptionalCameraStream(
+      const rawCameraStream = await getOptionalCameraStream(
         cameraEnabled,
         selectedCameraId,
         cameraQualityPresets[cameraQuality],
         setErrorMessage
       );
+      const cameraStream = rawCameraStream && wantsCameraBackground
+        ? applyCameraBackground(rawCameraStream, {
+          read: () => cameraBackgroundSourceRef.current,
+          onStatus: setCameraBackgroundStatus
+        })
+        : rawCameraStream;
       cameraStreamRef.current = cameraStream;
       setCameraPreviewStream(cameraStream);
       const micStream = await getOptionalMicStream(micEnabled, selectedMicId, setErrorMessage);
@@ -516,6 +614,7 @@ export function RecorderController() {
       Object.values(recordersRef.current).forEach((recorder) =>
         recorder?.start(recordingRuntime.chunkMs)
       );
+      reportPointer("start");
       await refreshDevices();
     } catch (error) {
       await failRecording(toErrorMessage(error));
@@ -720,6 +819,61 @@ export function RecorderController() {
     setCameraPreviewStream(null);
   }
 
+  /** Keeps the pointer recording (main process) in step with the screen recorder. */
+  function reportPointer(action: "start" | "pause" | "resume") {
+    const projectId = projectRef.current?.id;
+    if (!projectId) return;
+    void window.openVideoCraft.recording.pointer({
+      projectId,
+      action,
+      captureShortcuts: shortcutCaptureSupported && captureShortcuts
+    }).catch(() => undefined);
+  }
+
+  async function chooseCameraBackgroundImage(file: File) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const size = fitInside(bitmap.width, bitmap.height, cameraBackgroundImageMaxSide);
+      const canvas = document.createElement("canvas");
+      canvas.width = size.width;
+      canvas.height = size.height;
+      canvas.getContext("2d")?.drawImage(bitmap, 0, 0, size.width, size.height);
+      bitmap.close();
+      setCameraBackground({ mode: "image", image: canvas.toDataURL("image/jpeg", 0.86) });
+    } catch (error) {
+      setErrorMessage(`Could not use that image: ${toErrorMessage(error)}`);
+    }
+  }
+
+  async function toggleSpeakerNotes() {
+    try {
+      setSpeakerNotesOpen(await window.openVideoCraft.windows.setSpeakerNotes(!speakerNotesOpen));
+    } catch (error) {
+      setErrorMessage(`Could not open the speaker notes: ${toErrorMessage(error)}`);
+    }
+  }
+
+  function getCameraBackgroundCaption(): { text: string; tone: "normal" | "error" } {
+    if (!cameraBackgroundAvailable) return { text: "Not available on this computer.", tone: "normal" };
+    if (cameraBackground.mode === "none") return { text: describeCameraBackground("none"), tone: "normal" };
+    if (cameraBackgroundStatus.kind === "loading") {
+      const progress = cameraBackgroundStatus.progress;
+      return {
+        text: progress === null
+          ? "Getting the background model ready…"
+          : `Downloading the background model · ${Math.round(progress)}%`,
+        tone: "normal"
+      };
+    }
+    if (cameraBackgroundStatus.kind === "error") {
+      return {
+        text: `The background could not start, so the camera is recorded as it is. ${cameraBackgroundStatus.message}`,
+        tone: "error"
+      };
+    }
+    return { text: describeCameraBackground(cameraBackground.mode), tone: "normal" };
+  }
+
   function getCurrentRecordedDurationMs(): number {
     const segmentStartedAt = activeSegmentStartedAtRef.current;
 
@@ -774,6 +928,37 @@ export function RecorderController() {
       onSourceChange={setSelectedSourceId}
       onScreenQualityChange={setScreenQuality}
       onCameraQualityChange={setCameraQuality}
+      cameraBackground={{
+        mode: cameraBackground.mode,
+        caption: getCameraBackgroundCaption().text,
+        tone: getCameraBackgroundCaption().tone,
+        available: cameraBackgroundAvailable,
+        hasImage: cameraBackground.image !== null,
+        onChange: (mode) => setCameraBackground((current) => ({ ...current, mode })),
+        onChooseImage: (file) => void chooseCameraBackgroundImage(file)
+      }}
+      speakerNotes={{ open: speakerNotesOpen, onToggle: () => void toggleSpeakerNotes() }}
+      shortcuts={shortcutCaptureSupported
+        ? { on: captureShortcuts, onToggle: () => setCaptureShortcuts((value) => !value) }
+        : undefined}
     />
   );
+}
+
+const captureShortcutsStorageKey = "ovc.recorder.captureShortcuts";
+
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readCameraBackground(): CameraBackgroundSettings {
+  try {
+    return parseCameraBackgroundSettings(localStorage.getItem(cameraBackgroundStorageKey));
+  } catch {
+    return parseCameraBackgroundSettings(null);
+  }
 }

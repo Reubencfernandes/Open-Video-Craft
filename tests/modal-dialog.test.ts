@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExportDialog } from "../src/renderer/editor/ExportDialog";
+import { defaultExportSettings } from "../src/renderer/editor/export-settings";
 import { useModalDialog } from "../src/renderer/useModalDialog";
 
 let root: ReturnType<typeof createRoot> | null = null;
@@ -55,18 +56,24 @@ describe("modal dialogs", () => {
     document.body.append(host);
     root = createRoot(host);
     const render = (exporting: boolean) => flushSync(() => root?.render(createElement(ExportDialog, {
-      exportFormat: "mp4",
-      exportResolution: "source",
-      exportSubtitleMode: "burn-in",
+      settings: defaultExportSettings,
+      hasSubtitles: false,
+      selectionAvailable: false,
+      range: { start: 0, end: 10 },
+      rangeFromSelection: false,
+      outputDuration: 10,
+      fileName: "demo.mp4",
+      folder: null,
       exporting,
       exportProgress: null,
-      hasSubtitles: false,
+      exportRun: null,
+      previewFrameAt: () => null,
       onClose,
       onCancelExport: vi.fn(),
       onExport: vi.fn(),
-      onFormatChange: vi.fn(),
-      onResolutionChange: vi.fn(),
-      onSubtitleModeChange: vi.fn()
+      onChangeSettings: vi.fn(),
+      onApplyPreset: vi.fn(),
+      onChangeSaveTarget: vi.fn()
     })));
 
     render(true);

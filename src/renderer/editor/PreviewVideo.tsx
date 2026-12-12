@@ -13,10 +13,22 @@ import {
   lowQualityPreviewMaxEdge,
   type PreviewQuality
 } from "./preview-quality";
+import { ColorRenderer } from "./color-shader";
+import type { ColorStages, CubeLut } from "../../shared/editor-domain";
 
-type PreviewVideoProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "ref"> & {
+/** Colour and looks for this video: drawn through a WebGL shader instead of the plain element. */
+export type PreviewColor = {
+  stages: ColorStages | null;
+  lut: CubeLut | null;
+  /** Before / after: the left half stays untouched. */
+  compare: boolean;
+  afterLabel: string;
+};
+
+type PreviewVideoProps = Omit<VideoHTMLAttributes<HTMLVideoElement>, "ref" | "color"> & {
   quality: PreviewQuality;
   videoRef: RefObject<HTMLVideoElement | null>;
+  colorGrade?: PreviewColor | null;
 };
 
 export function PreviewVideo({
@@ -25,10 +37,16 @@ export function PreviewVideo({
   className,
   style,
   src,
+  colorGrade: color,
   ...videoProps
 }: PreviewVideoProps) {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const colorCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const colorRef = useRef(color);
+  colorRef.current = color;
+  const drawColorRef = useRef<(() => void) | null>(null);
+  const colorOn = Boolean(color);
 
   const assignVideoRef = useCallback(
     (element: HTMLVideoElement | null) => {
@@ -41,7 +59,7 @@ export function PreviewVideo({
   useEffect(() => {
     const video = localVideoRef.current;
     const canvas = canvasRef.current;
-    if (quality !== "low" || !video || !canvas) {
+    if (quality !== "low" || colorOn || !video || !canvas) {
       return undefined;
     }
 
@@ -89,7 +107,55 @@ export function PreviewVideo({
       video.removeEventListener("seeked", drawFrame);
       video.removeEventListener("timeupdate", drawFrame);
     };
-  }, [quality, src]);
+  }, [quality, src, colorOn]);
+
+  // Colour: every decoded frame goes through the shader.
+  useEffect(() => {
+    const video = localVideoRef.current;
+    const canvas = colorCanvasRef.current;
+    if (!colorOn || !video || !canvas) return undefined;
+    let renderer: ColorRenderer | null = null;
+    try {
+      renderer = ColorRenderer.create(canvas);
+    } catch (error) {
+      console.warn("Colour preview is unavailable:", error);
+    }
+    if (!renderer) return undefined;
+    const draw = () => {
+      const current = colorRef.current;
+      if (!renderer || !current || video.videoWidth <= 0) return;
+      const scale = quality === "low" ? Math.min(1, lowQualityPreviewMaxEdge / Math.max(video.videoWidth, video.videoHeight)) : 1;
+      renderer.setLut(current.lut);
+      renderer.draw(
+        video,
+        Math.max(1, Math.round(video.videoWidth * scale)),
+        Math.max(1, Math.round(video.videoHeight * scale)),
+        current.stages,
+        current.compare ? 0.5 : null
+      );
+    };
+    drawColorRef.current = draw;
+    let frameRequest: number | null = null;
+    const next = () => {
+      draw();
+      frameRequest = video.requestVideoFrameCallback(next);
+    };
+    frameRequest = video.requestVideoFrameCallback(next);
+    video.addEventListener("loadeddata", draw);
+    video.addEventListener("seeked", draw);
+    draw();
+    return () => {
+      drawColorRef.current = null;
+      if (frameRequest !== null) video.cancelVideoFrameCallback(frameRequest);
+      video.removeEventListener("loadeddata", draw);
+      video.removeEventListener("seeked", draw);
+    };
+  }, [colorOn, quality, src]);
+
+  // A paused frame is redrawn when the colour changes.
+  useEffect(() => {
+    drawColorRef.current?.();
+  }, [color]);
 
   return (
     <>
@@ -97,10 +163,19 @@ export function PreviewVideo({
         {...videoProps}
         ref={assignVideoRef}
         className={className}
-        style={{ ...style, opacity: quality === "low" ? 0 : style?.opacity }}
+        style={{ ...style, opacity: quality === "low" || colorOn ? 0 : style?.opacity }}
         src={src}
       />
-      {quality === "low" ? (
+      {colorOn ? (
+        <canvas ref={colorCanvasRef} className={className} style={style} aria-hidden="true" data-color-preview />
+      ) : null}
+      {color?.compare ? (
+        <div className={`${className ?? ""} pointer-events-none`} style={{ ...style, background: "transparent" }} data-color-compare>
+          <span className="absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-[11px] font-extrabold text-white">Before</span>
+          <span className="absolute right-3 top-3 rounded-md bg-black/60 px-2 py-1 text-[11px] font-extrabold text-white">{`After · ${color.afterLabel}`}</span>
+        </div>
+      ) : null}
+      {quality === "low" && !colorOn ? (
         <canvas
           ref={canvasRef}
           className={className}

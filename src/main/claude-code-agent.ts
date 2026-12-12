@@ -19,6 +19,14 @@ import { hasFreshDirtySession } from "./editor-document-store";
 
 export const claudeMcpServerName = "open-video-craft";
 const toolPrefix = `mcp__${claudeMcpServerName}__`;
+
+/** Strip the server prefix each CLI puts on MCP tool names. */
+export function bareToolName(name: string): string {
+  return name
+    .replace(toolPrefix, "")
+    .replace(`${claudeMcpServerName}__`, "")
+    .replace(`${claudeMcpServerName}.`, "");
+}
 const requestTimeoutMs = 15 * 60_000;
 const maxTranscriptMessages = 200;
 
@@ -74,7 +82,12 @@ export function buildClaudeAgentPrompt(input: {
   projectName: string;
   message: string;
   firstTurn: boolean;
+  /** Text of an earlier chat the user reopened, oldest first. */
+  recap?: string | null;
 }): string {
+  const recap = input.firstTurn && input.recap
+    ? `Earlier in this chat (for context; it may already be applied):\n${input.recap}\n\n`
+    : "";
   const context = input.firstTurn
     ? [
         "You are the editing assistant built into Open Video Craft, a screen-recording video editor.",
@@ -90,7 +103,21 @@ export function buildClaudeAgentPrompt(input: {
         ""
       ].join("\n")
     : `(Project "${input.projectName}", projectId "${input.projectId}". Re-inspect before editing.)\n`;
-  return `${context}User request: ${input.message}`;
+  return `${context}${recap}User request: ${input.message}`;
+}
+
+/** A compact transcript of earlier turns, newest kept when it is long. */
+export function buildChatRecap(messages: GeminiChatMessage[], maxChars = 6000): string | null {
+  const lines = messages.map((message) =>
+    `${message.role === "user" ? "User" : "You"}: ${message.text.replace(/\s+/g, " ").trim()}${message.editSummary ? ` [applied: ${message.editSummary}]` : ""}`
+  );
+  let recap = "";
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const next = `${lines[index]}\n${recap}`;
+    if (next.length > maxChars) break;
+    recap = next;
+  }
+  return recap.trim() || null;
 }
 
 export type ClaudeStreamState = {
@@ -159,7 +186,8 @@ export function applyClaudeStreamEvent(
   if (event.type === "user" && Array.isArray(event.message?.content)) {
     for (const block of event.message.content) {
       if (block.type !== "tool_result" || !block.tool_use_id || block.is_error) continue;
-      const tool = state.toolNames.get(block.tool_use_id)?.replace(toolPrefix, "");
+      const toolName = state.toolNames.get(block.tool_use_id);
+      const tool = toolName ? bareToolName(toolName) : undefined;
       const payload = parseToolResult(block.content);
       if (tool === "apply_edit_plan" && payload) {
         state.edits.push({
@@ -185,14 +213,18 @@ export function applyClaudeStreamEvent(
   return null;
 }
 
-function describeToolUse(
+export function describeToolUse(
   name: string,
   input: Record<string, unknown>
 ): { status: ClaudeChatUpdateEvent["status"]; message: string | null } {
-  switch (name.replace(toolPrefix, "")) {
+  switch (bareToolName(name)) {
     case "list_projects":
     case "inspect_project":
       return { status: "inspecting", message: null };
+    case "get_transcript":
+      return { status: "inspecting", message: "Reading the transcript…" };
+    case "get_pointer_events":
+      return { status: "inspecting", message: "Reading the recorded clicks…" };
     case "start_analysis":
     case "get_analysis":
       return { status: "analyzing", message: "Analyzing the recording…" };
@@ -210,7 +242,7 @@ function describeToolUse(
   }
 }
 
-function parseToolResult(content: unknown): Record<string, unknown> | null {
+export function parseToolResult(content: unknown): Record<string, unknown> | null {
   const text = typeof content === "string"
     ? content
     : Array.isArray(content)
@@ -241,12 +273,59 @@ export function describeResultError(subtype: string | undefined, text: string | 
 type ClaudeSession = {
   messages: GeminiChatMessage[];
   claudeSessionId: string | null;
+  /** Earlier turns of a reopened chat, sent with the next first turn. */
+  recap: string | null;
   child: ChildProcess | null;
   cancelled: boolean;
 };
 
+/** The editor MCP server, as each CLI should start it. */
+export type McpServerSpec = { command: string; args: string[]; env: Record<string, string> };
+
+/**
+ * How to drive one coding CLI headlessly: its arguments for a turn and how
+ * to read its event stream. Claude Code, Codex and Gemini CLI each have one.
+ */
+export interface CliAgentDriver {
+  /** Executable name looked up on PATH. */
+  cli: "claude" | "codex" | "gemini";
+  label: string;
+  /** Whether turns continue the CLI's own session (otherwise a recap is sent). */
+  resumable: boolean;
+  prepareTurn(input: {
+    workDirectory: string;
+    server: McpServerSpec;
+    resumeSessionId: string | null;
+  }): Promise<{ args: string[]; env?: Record<string, string> }>;
+  applyEvent(state: ClaudeStreamState, event: unknown): { status: ClaudeChatUpdateEvent["status"]; message: string | null } | null;
+  describeError(subtype: string | undefined, text: string | null): string;
+  notFoundMessage: string;
+}
+
+export const claudeCliDriver: CliAgentDriver = {
+  cli: "claude",
+  label: "Claude Code",
+  resumable: true,
+  async prepareTurn(input) {
+    await fs.mkdir(input.workDirectory, { recursive: true });
+    const mcpConfigPath = path.join(input.workDirectory, "mcp.json");
+    await fs.writeFile(mcpConfigPath, JSON.stringify({
+      mcpServers: { [claudeMcpServerName]: { type: "stdio", ...input.server } }
+    }, null, 2));
+    return { args: buildClaudeAgentArgs({ mcpConfigPath, resumeSessionId: input.resumeSessionId }) };
+  },
+  applyEvent: (state, event) => applyClaudeStreamEvent(state, event as StreamEvent),
+  describeError: describeResultError,
+  notFoundMessage: "Claude Code was not found. Install it from claude.com/claude-code, sign in once in a terminal, then try again."
+};
+
+/**
+ * Runs a coding CLI (Claude Code by default) headlessly for each chat
+ * message, with the editor MCP server as its only tool source.
+ */
 export class ClaudeCodeAgentManager {
   private readonly sessions = new Map<string, ClaudeSession>();
+  private readonly driver: CliAgentDriver;
 
   constructor(private readonly input: {
     userDataPath: string;
@@ -256,7 +335,10 @@ export class ClaudeCodeAgentManager {
     onUpdate: (event: ClaudeChatUpdateEvent) => void;
     /** Ask the open editor window to flush unsaved changes to disk. */
     requestEditorFlush: () => void;
-  }) {}
+    driver?: CliAgentDriver;
+  }) {
+    this.driver = input.driver ?? claudeCliDriver;
+  }
 
   getHistory(projectId: string): GeminiChatMessage[] {
     return this.sessions.get(projectId)?.messages ?? [];
@@ -267,6 +349,15 @@ export class ClaudeCodeAgentManager {
     this.sessions.delete(projectId);
   }
 
+  /** Continue an earlier chat; the CLI starts fresh with a recap of it. */
+  restore(projectId: string, messages: GeminiChatMessage[]): GeminiChatMessage[] {
+    this.reset(projectId);
+    const session = this.getSession(projectId);
+    session.messages = messages.slice(-maxTranscriptMessages);
+    session.recap = buildChatRecap(session.messages);
+    return session.messages;
+  }
+
   cancel(projectId: string): boolean {
     const session = this.sessions.get(projectId);
     if (!session?.child) return false;
@@ -275,16 +366,17 @@ export class ClaudeCodeAgentManager {
     return true;
   }
 
-  /** Stop every running Claude process, e.g. when the app quits. */
+  /** Stop every running CLI process, e.g. when the app quits. */
   cancelAll(): void {
     for (const projectId of this.sessions.keys()) this.cancel(projectId);
   }
 
   async send(request: { projectId: string; message: string }): Promise<GeminiChatMessage[]> {
+    const label = this.driver.label;
     const project = this.input.resolveProject(request.projectId);
-    if (!project) throw new Error("Open the project in the editor before asking Claude to edit it.");
+    if (!project) throw new Error(`Open the project in the editor before asking ${label} to edit it.`);
     const session = this.getSession(request.projectId);
-    if (session.child) throw new Error("Claude is still working on the previous message.");
+    if (session.child) throw new Error(`${label} is still working on the previous message.`);
 
     const update = (status: ClaudeChatUpdateEvent["status"], message: string | null = null) =>
       this.input.onUpdate({ projectId: request.projectId, status, message });
@@ -293,35 +385,50 @@ export class ClaudeCodeAgentManager {
       id: randomUUID(), role: "user", text: request.message, createdAt: Date.now(),
       editSummary: null, editId: null
     };
+    const earlier = session.messages.slice();
     session.messages.push(userMessage);
     trimTranscript(session);
     session.cancelled = false;
 
     try {
-      update("thinking", "Starting Claude Code…");
-      const executable = await resolveProviderExecutable("claude");
-      if (!executable) {
-        throw new Error("Claude Code was not found. Install it from claude.com/claude-code, sign in once in a terminal, then try again.");
-      }
+      update("thinking", `Starting ${label}…`);
+      const executable = await resolveProviderExecutable(this.driver.cli);
+      if (!executable) throw new Error(this.driver.notFoundMessage);
       await this.flushEditorIfDirty(project.rootPath);
-      const mcpConfigPath = await this.writeMcpConfig();
+      const resumeSessionId = this.driver.resumable ? session.claudeSessionId : null;
+      const firstTurn = resumeSessionId === null;
+      const recap = this.driver.resumable ? session.recap : buildChatRecap(earlier);
       const prompt = buildClaudeAgentPrompt({
         projectId: request.projectId,
         projectName: project.name,
         message: request.message,
-        firstTurn: session.claudeSessionId === null
+        firstTurn,
+        recap
+      });
+      const turn = await this.driver.prepareTurn({
+        workDirectory: path.join(this.input.userDataPath, `${this.driver.cli}-agent`),
+        server: {
+          command: this.input.electronExecutable,
+          args: [this.input.serverEntrypoint, "--user-data", this.input.userDataPath],
+          env: { ELECTRON_RUN_AS_NODE: "1" }
+        },
+        resumeSessionId
       });
       const state = await this.runTurn({
         session,
         executable,
         cwd: project.rootPath,
-        args: buildClaudeAgentArgs({ mcpConfigPath, resumeSessionId: session.claudeSessionId }),
+        args: turn.args,
+        env: turn.env,
         prompt,
         update
       });
-      if (state.sessionId) session.claudeSessionId = state.sessionId;
+      if (state.sessionId) {
+        session.claudeSessionId = state.sessionId;
+        session.recap = null;
+      }
       if (session.cancelled) throw new Error("The request was stopped.");
-      if (state.isError) throw new Error(state.errorMessage ?? "Claude Code could not complete the request.");
+      if (state.isError) throw new Error(state.errorMessage ?? `${label} could not complete the request.`);
 
       const lastEdit = [...state.edits].reverse().find((edit) => edit.editId) ?? null;
       session.messages.push({
@@ -336,7 +443,7 @@ export class ClaudeCodeAgentManager {
       update("done");
       return session.messages;
     } catch (error) {
-      // Keep the transcript honest: drop the user turn Claude never answered.
+      // Keep the transcript honest: drop the user turn the CLI never answered.
       session.messages = session.messages.filter((message) => message !== userMessage);
       update("error", error instanceof Error ? error.message : String(error));
       throw error;
@@ -350,14 +457,16 @@ export class ClaudeCodeAgentManager {
     executable: string;
     cwd: string;
     args: string[];
+    env?: Record<string, string>;
     prompt: string;
     update: (status: ClaudeChatUpdateEvent["status"], message?: string | null) => void;
   }): Promise<ClaudeStreamState> {
+    const driver = this.driver;
     return new Promise((resolve, reject) => {
       const state = createClaudeStreamState();
       const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(input.executable);
-      const env = { ...process.env };
-      // The app may itself run with this set (MCP mode); Claude must not inherit it.
+      const env: NodeJS.ProcessEnv = { ...process.env, ...input.env };
+      // The app may itself run with this set (MCP mode); the CLI must not inherit it.
       delete env.ELECTRON_RUN_AS_NODE;
       const child = useShell
         ? spawn(quoteWindowsArg(input.executable), input.args.map(quoteWindowsArg), {
@@ -368,6 +477,7 @@ export class ClaudeCodeAgentManager {
 
       let buffered = "";
       let stderr = "";
+      let plainOutput = "";
       const timer = setTimeout(() => {
         input.session.cancelled = true;
         killProcessTree(child);
@@ -382,17 +492,18 @@ export class ClaudeCodeAgentManager {
           newline = buffered.indexOf("\n");
           if (!line) continue;
           try {
-            const status = applyClaudeStreamEvent(state, JSON.parse(line) as StreamEvent);
+            const status = driver.applyEvent(state, JSON.parse(line) as unknown);
             if (status) input.update(status.status, status.message);
           } catch {
-            // Ignore non-JSON diagnostics on stdout.
+            // Keep non-JSON output in case the CLI printed a plain answer.
+            plainOutput = (plainOutput + line + "\n").slice(-4000);
           }
         }
       });
       child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-4000); });
       child.on("error", (error) => {
         clearTimeout(timer);
-        reject(new Error(`Could not start Claude Code: ${error.message}`));
+        reject(new Error(`Could not start ${driver.label}: ${error.message}`));
       });
       child.on("close", (code) => {
         clearTimeout(timer);
@@ -401,8 +512,12 @@ export class ClaudeCodeAgentManager {
           return;
         }
         if (state.finalText === null && !state.isError) {
-          state.isError = true;
-          state.errorMessage = describeResultError(undefined, stderr.trim() || `Claude Code exited with code ${code ?? "unknown"}.`);
+          if (code === 0 && plainOutput.trim()) {
+            state.finalText = plainOutput.trim();
+          } else {
+            state.isError = true;
+            state.errorMessage = driver.describeError(undefined, stderr.trim() || plainOutput.trim() || `${driver.label} exited with code ${code ?? "unknown"}.`);
+          }
         }
         resolve(state);
       });
@@ -411,16 +526,8 @@ export class ClaudeCodeAgentManager {
     });
   }
 
-  private async writeMcpConfig(): Promise<string> {
-    const directory = path.join(this.input.userDataPath, "claude-agent");
-    await fs.mkdir(directory, { recursive: true });
-    const configPath = path.join(directory, "mcp.json");
-    await fs.writeFile(configPath, JSON.stringify(buildClaudeMcpConfig(this.input), null, 2));
-    return configPath;
-  }
-
   private async flushEditorIfDirty(rootPath: string): Promise<void> {
-    // Claude reads the saved document; flush the editor's autosave first so
+    // The CLI reads the saved document; flush the editor's autosave first so
     // it edits what the user currently sees.
     if (!(await hasFreshDirtySession(rootPath))) return;
     this.input.requestEditorFlush();
@@ -434,12 +541,15 @@ export class ClaudeCodeAgentManager {
   private getSession(projectId: string): ClaudeSession {
     let session = this.sessions.get(projectId);
     if (!session) {
-      session = { messages: [], claudeSessionId: null, child: null, cancelled: false };
+      session = { messages: [], claudeSessionId: null, recap: null, child: null, cancelled: false };
       this.sessions.set(projectId, session);
     }
     return session;
   }
 }
+
+/** Same manager for every coding CLI; the driver picks which one. */
+export const CliAgentManager = ClaudeCodeAgentManager;
 
 function trimTranscript(session: ClaudeSession) {
   if (session.messages.length > maxTranscriptMessages) {

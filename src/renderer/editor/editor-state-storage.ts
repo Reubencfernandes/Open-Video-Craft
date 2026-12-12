@@ -17,6 +17,7 @@ import type {
   SubtitleSegment,
   SubtitleStyle,
   TextOverlay,
+  TimelineMarker,
   TimelineSegment,
   VideoCornerStyle,
   ZoomEffect
@@ -24,14 +25,22 @@ import type {
 import {
   validateEditorStateSnapshot
 } from "../../shared/editor-domain";
+import type { AudioCleanupState, ColorState, TranslationState } from "./types";
+import type { CanvasSettings, CursorSettings, Keyframe, Transcript, VideoTrackSettings } from "../../shared/editor-domain";
 import type {
   AudioLevelState,
+  BrandParts,
   EditorStateSnapshot,
+  LowerThird,
+  PendingBrandKit,
   PendingMediaImport,
+  Redaction,
+  ShapeOverlay,
   PendingMusicGeneration,
   PreviewQuality,
   ScreenPositionState,
-  TrimRange
+  TrimRange,
+  Watermark
 } from "../../shared/editor-domain";
 
 export type {
@@ -45,6 +54,21 @@ export type {
 } from "../../shared/editor-domain";
 
 type CreateEditorStateSnapshotInput = Omit<EditorStateSnapshot, "v">;
+
+/** The brand kit's parts in a project, kept together in the editor. */
+export interface BrandState {
+  watermark: Watermark | null;
+  lowerThird: LowerThird | null;
+  brandParts: BrandParts;
+  pendingBrandKit: PendingBrandKit | null;
+}
+
+export const emptyBrandState: BrandState = {
+  watermark: null,
+  lowerThird: null,
+  brandParts: { introSegmentId: null, outroSegmentId: null },
+  pendingBrandKit: null
+};
 
 type RestoreEditorStateActions = {
   addKnownTimelineItemId: (itemId: string) => void;
@@ -73,6 +97,18 @@ type RestoreEditorStateActions = {
   setSubtitleStyle: (value: SubtitleStyle) => void;
   setSubtitles: (value: SubtitleSegment[]) => void;
   setTextOverlays: (value: TextOverlay[]) => void;
+  setMarkers: (value: TimelineMarker[]) => void;
+  setBrandState: (value: BrandState) => void;
+  setRedactions: (value: Redaction[]) => void;
+  setShapeOverlays: (value: ShapeOverlay[]) => void;
+  setAudioCleanup: (value: AudioCleanupState) => void;
+  setColorState: (value: ColorState) => void;
+  setTranslationState: (value: TranslationState) => void;
+  setTranscript: (value: Transcript | null) => void;
+  setCursorSettings: (value: CursorSettings | null) => void;
+  setCanvasSettings: (value: CanvasSettings | null) => void;
+  setKeyframes: (value: Keyframe[]) => void;
+  setVideoTracks: (value: VideoTrackSettings[]) => void;
   setTimelineSegments: (value: TimelineSegment[]) => void;
   setTimelineZoom: (value: number) => void;
   setVideoCornerStyle: (value: VideoCornerStyle) => void;
@@ -111,6 +147,23 @@ export function restoreEditorStateSnapshot(
     actions.setTransitions(snapshot.transitions ?? []);
     actions.setSubtitles(snapshot.subtitles);
     actions.setTextOverlays(snapshot.textOverlays ?? []);
+    actions.setMarkers(snapshot.markers ?? []);
+    actions.setRedactions(snapshot.redactions ?? []);
+    actions.setShapeOverlays(snapshot.shapeOverlays ?? []);
+    actions.setAudioCleanup({ voice: snapshot.voiceCleanup ?? null, ducking: snapshot.musicDucking ?? null });
+    actions.setColorState({ color: snapshot.color ?? null, luts: snapshot.colorLuts ?? [] });
+    actions.setTranslationState({ translations: snapshot.subtitleTranslations ?? [], shown: snapshot.subtitleShownLanguage ?? null });
+    actions.setTranscript(snapshot.transcript ?? null);
+    actions.setCursorSettings(snapshot.cursor ?? null);
+    actions.setCanvasSettings(snapshot.canvas ?? null);
+    actions.setKeyframes(snapshot.keyframes ?? []);
+    actions.setVideoTracks(snapshot.videoTracks ?? []);
+    actions.setBrandState({
+      watermark: snapshot.watermark ?? null,
+      lowerThird: snapshot.lowerThird ?? null,
+      brandParts: snapshot.brandParts ?? { introSegmentId: null, outroSegmentId: null },
+      pendingBrandKit: snapshot.pendingBrandKit ?? null
+    });
     actions.setSubtitleLanguage(snapshot.subtitleLanguage);
     actions.setSubtitleStyle(snapshot.subtitleStyle);
     actions.setLayoutMode(snapshot.layoutMode);

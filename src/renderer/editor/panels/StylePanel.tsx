@@ -4,6 +4,9 @@
  * controls.
  */
 import { Upload } from "lucide-react";
+import type { ComponentProps } from "react";
+import { ColorSection } from "./ColorSection";
+import { BrandKitSection } from "./BrandKitSection";
 import { previewBackgrounds } from "../backgrounds";
 import type { BackgroundCategory, BackgroundStyle } from "../types";
 
@@ -45,6 +48,8 @@ export function StylePanel(props: {
   onCategoryChange: (category: BackgroundCategory) => void;
   onBackgroundStyleChange: (style: BackgroundStyle) => void;
   onUploadCustomBackground: () => void;
+  brand?: ComponentProps<typeof BrandKitSection>;
+  color?: ComponentProps<typeof ColorSection>;
 }) {
   // Older projects can still contain an animated background. Keep rendering
   // those projects, but present the supported Image category in the picker.
@@ -52,6 +57,11 @@ export function StylePanel(props: {
 
   return (
     <div className="grid min-h-0 content-start gap-4 overflow-auto">
+      {props.brand ? <BrandKitSection {...props.brand} /> : null}
+      {props.color ? <ColorSection {...props.color} /> : null}
+      {props.brand || props.color ? (
+        <span className="mt-2 text-xs font-extrabold uppercase tracking-[0.05em] text-[#62748e]">Background</span>
+      ) : null}
       <div className="flex gap-2">
         {backgroundCategories.map((category) => (
           <button

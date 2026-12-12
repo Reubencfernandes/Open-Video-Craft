@@ -2,10 +2,11 @@
  * Derives memoized view data from raw editor state: media library, timeline
  * clips/tracks, playback geometry, preview styles, and selection lookups.
  */
+import { cameraBorders, cameraRoundedRadius, screenCornerRadius } from "../../shared/editor-domain/layout-presets";
 import { useMemo } from "react";
 import type { CSSProperties } from "react";
 import type { ProjectView } from "../../shared/types";
-import { previewBackgrounds } from "./backgrounds";
+import { getCustomBackgroundCss, previewBackgrounds } from "./backgrounds";
 import { createProjectMedia } from "./media-utils";
 import { findActiveSubtitleAtTime } from "./subtitle-time";
 import { getScreenFrameForAspectRatio } from "./layout-geometry";
@@ -52,7 +53,7 @@ export function getVideoCornerStyles(style: VideoCornerStyle): Pick<
     return { borderRadius: 0, clipPath: "none" };
   }
 
-  const radius = style === "soft" ? "16px" : "32px";
+  const radius = `${screenCornerRadius[style]}px`;
   return {
     borderRadius: radius,
     clipPath: `inset(0 round ${radius})`
@@ -279,14 +280,11 @@ export function useEditorDerivedData(params: UseEditorDerivedDataParams) {
     layoutMode === "presenter" ||
     layoutMode === "side-overlap";
   const baseCameraStyle: CSSProperties = {
-    border:
-      cameraBorderStyle === "none"
-        ? 0
-        : cameraBorderStyle === "accent"
-          ? "3px solid rgb(249 169 22)"
-          : "4px solid white",
+    border: cameraBorders[cameraBorderStyle]
+      ? `${cameraBorders[cameraBorderStyle]!.width}px solid ${cameraBorders[cameraBorderStyle]!.color}`
+      : 0,
     borderRadius:
-      cameraShape === "circle" ? "999px" : cameraShape === "rounded" ? 12 : 0,
+      cameraShape === "circle" ? "999px" : cameraShape === "rounded" ? cameraRoundedRadius : 0,
     boxSizing: "border-box",
     overflow: "hidden"
   };
@@ -343,7 +341,7 @@ export function useEditorDerivedData(params: UseEditorDerivedDataParams) {
     backgroundColor: "#050608",
     backgroundImage:
       backgroundStyle === "custom" && customBackgroundUrl
-        ? `linear-gradient(135deg, rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.34)), url("${customBackgroundUrl}")`
+        ? getCustomBackgroundCss(customBackgroundUrl)
         : previewBackgrounds[backgroundStyle],
     backgroundPosition: "center",
     backgroundSize: "cover"

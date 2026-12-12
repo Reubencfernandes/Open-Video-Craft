@@ -15,14 +15,47 @@ export function useGeminiChat(params: { projectId: string | null }) {
   return useAssistantChat({ ...params, engine: "gemini" });
 }
 
-function getAssistantApi(engine: AssistantEngine) {
-  const api = window.openVideoCraft[engine];
+type ChatApi = {
+  send(projectId: string, message: string): Promise<GeminiChatMessage[]>;
+  getHistory(projectId: string): Promise<GeminiChatMessage[]>;
+  cancel(projectId: string): Promise<boolean>;
+  reset(projectId: string): Promise<boolean>;
+  restore(projectId: string, messages: GeminiChatMessage[]): Promise<GeminiChatMessage[]>;
+  onUpdate(listener: (event: GeminiChatUpdateEvent) => void): () => void;
+};
+
+/**
+ * Claude Code and Gemini keep their original channels; every other engine
+ * goes through the shared assistant channel with its engine id.
+ */
+function getAssistantApi(engine: AssistantEngine): ChatApi {
+  const assistant = window.openVideoCraft.assistant;
+  const restore = (projectId: string, messages: GeminiChatMessage[]) =>
+    assistant ? assistant.restore({ engine, projectId, messages }) : Promise.resolve(messages);
+  if (engine === "claude" || engine === "gemini") {
+    const api = window.openVideoCraft[engine];
+    return {
+      send: (projectId, message) =>
+        engine === "claude"
+          ? window.openVideoCraft.claude.send({ projectId, message })
+          : window.openVideoCraft.gemini.send({ projectId, message, includeVideo: true }),
+      getHistory: (projectId) => api.getHistory(projectId),
+      cancel: (projectId) => api.cancel(projectId),
+      reset: (projectId) => api.reset(projectId),
+      restore,
+      onUpdate: (listener) => api.onUpdate(listener)
+    };
+  }
   return {
-    ...api,
-    send: (projectId: string, message: string) =>
-      engine === "claude"
-        ? window.openVideoCraft.claude.send({ projectId, message })
-        : window.openVideoCraft.gemini.send({ projectId, message, includeVideo: true })
+    send: (projectId, message) => assistant.send({ engine, projectId, message }),
+    getHistory: (projectId) => assistant.getHistory(engine, projectId),
+    cancel: (projectId) => assistant.cancel(engine, projectId),
+    reset: (projectId) => assistant.reset(engine, projectId),
+    restore,
+    onUpdate: (listener) =>
+      assistant.onUpdate((event) => {
+        if (event.engine === engine) listener(event);
+      })
   };
 }
 
@@ -110,7 +143,7 @@ export function useAssistantChat(params: { projectId: string | null; engine: Ass
         return;
       }
       setChatError(
-        engine === "claude" ? formatClaudeChatError(error) : formatGeminiChatError(error)
+        engine === "gemini" ? formatGeminiChatError(error) : formatClaudeChatError(error)
       );
       // Re-sync with the authoritative main-process history.
       void getAssistantApi(engine)
@@ -153,25 +186,41 @@ export function useAssistantChat(params: { projectId: string | null; engine: Ass
     if (activeRequestRef.current !== resetId || projectIdRef.current !== resetProjectId) return;
   }
 
+  /** Reopen an earlier chat with this engine; its turns become the context. */
+  async function restore(history: GeminiChatMessage[]) {
+    if (!projectId) return;
+    const restoreProjectId = projectId;
+    const restoreId = ++activeRequestRef.current;
+    sendingRef.current = false;
+    setMessages(history);
+    setSending(false);
+    setStatusMessage(null);
+    setChatError(null);
+    const restored = await getAssistantApi(engine).restore(restoreProjectId, history).catch(() => history);
+    if (activeRequestRef.current !== restoreId || projectIdRef.current !== restoreProjectId) return;
+    setMessages(restored);
+  }
+
   return {
     cancel,
     chatError,
     messages,
     reset,
+    restore,
     send,
     sending,
     statusMessage
   };
 }
 
-/** Claude Code errors are already user-facing; drop the IPC wrapper text. */
+/** CLI and local-model errors are already user-facing; drop the IPC wrapper text. */
 export function formatClaudeChatError(error: unknown): string {
   const message = (error instanceof Error ? error.message : String(error))
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "")
     .replace(/^Error:\s*/i, "")
     .trim();
-  if (/request was stopped/i.test(message)) return "The Claude request was stopped.";
-  return message || "Claude Code couldn't complete the request. Please try again.";
+  if (/request was stopped/i.test(message)) return "The request was stopped.";
+  return message || "The assistant couldn't complete the request. Please try again.";
 }
 
 /** Convert Electron IPC and Gemini API failures into concise, actionable UI copy. */

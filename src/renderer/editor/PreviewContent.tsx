@@ -4,6 +4,7 @@
  * subtitle overlay and layout-edit handles.
  */
 import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
+import type { PreviewColor } from "./PreviewVideo";
 import { PreviewVideo } from "./PreviewVideo";
 import type { PreviewQuality } from "./preview-quality";
 import { clampNumber } from "./utils";
@@ -32,7 +33,7 @@ const selectionOutlineClassName =
   "pointer-events-none absolute inset-0 rounded-[inherit] border border-white/40 opacity-0 shadow-[inset_0_0_0_1px_rgb(0_0_0_/_0.2)] transition-opacity duration-150 group-hover:opacity-100 group-active:opacity-100";
 
 const handleBaseClassName =
-  "absolute z-[1] size-2 rounded-full border border-white/75 bg-[#171719] opacity-0 shadow-[0_1px_4px_rgb(0_0_0_/_0.5)] transition-[opacity,transform,background-color] duration-150 hover:scale-110 hover:bg-white group-hover:opacity-100 group-active:opacity-100";
+  "absolute z-[1] size-2 rounded-full border border-white bg-white opacity-0 shadow-[0_1px_4px_rgb(0_0_0_/_0.5)] transition-[opacity,transform,background-color] duration-150 hover:scale-110 hover:bg-white group-hover:opacity-100 group-active:opacity-100";
 
 const handleClassByMode: Record<ScreenLayoutDragMode, string> = {
   move: "",
@@ -57,7 +58,14 @@ export function PreviewContent(props: {
   projectCamera: EditorMediaItem | null;
   layoutMode: LayoutMode;
   screenStyle: CSSProperties;
+  /** Colour and looks for the screen / clip video. */
+  screenColor?: PreviewColor | null;
   cameraStyle: CSSProperties | null;
+  /**
+   * A 9:16, 1:1 or 4:5 canvas paints the camera itself: the camera video then
+   * plays here unseen (even in a screen-only layout) and the canvas copies it.
+   */
+  cameraOffstage?: boolean;
   cameraVideoStyle: CSSProperties;
   screenEditEnabled: boolean;
   cameraEditEnabled: boolean;
@@ -102,7 +110,7 @@ export function PreviewContent(props: {
 
   if (props.isProjectCompositionSelected) {
     const showScreen = props.layoutMode !== "camera-only";
-    const showCamera = Boolean(props.projectCamera && props.layoutMode !== "screen-only");
+    const showCamera = Boolean(props.projectCamera && (props.layoutMode !== "screen-only" || props.cameraOffstage));
 
     return (
       <>
@@ -110,6 +118,7 @@ export function PreviewContent(props: {
           <>
             <PreviewVideo
               videoRef={props.mainVideoRef}
+              colorGrade={props.screenColor}
               quality={props.previewQuality}
               className={mediaFrameClassName}
               style={props.screenStyle}
@@ -139,7 +148,10 @@ export function PreviewContent(props: {
         ) : null}
         {showCamera && props.projectCamera ? (
           <>
-            <div className={mediaFrameClassName} style={props.cameraStyle ?? undefined}>
+            <div
+              className={mediaFrameClassName}
+              style={props.cameraOffstage ? { ...props.cameraStyle, opacity: 0, pointerEvents: "none" } : props.cameraStyle ?? undefined}
+            >
               <PreviewVideo
                 videoRef={props.cameraRef}
                 quality={props.previewQuality}
@@ -153,7 +165,7 @@ export function PreviewContent(props: {
               />
             </div>
             <CameraEditOverlay
-              enabled={props.cameraEditEnabled}
+              enabled={props.cameraEditEnabled && !props.cameraOffstage}
               style={props.cameraStyle}
               onPointerDown={props.onCameraEditPointerDown}
             />
@@ -178,6 +190,7 @@ export function PreviewContent(props: {
     <>
       <PreviewVideo
         videoRef={props.mainVideoRef}
+        colorGrade={props.screenColor}
         quality={props.previewQuality}
         className={mediaFrameClassName}
         style={props.screenStyle}
@@ -299,7 +312,7 @@ function CameraEditOverlay(props: {
  * words are spread evenly across the subtitle's window and the word under the
  * playhead is highlighted (karaoke/pop styles only).
  */
-function SubtitleOverlay(props: {
+export function SubtitleOverlay(props: {
   subtitle: SubtitleSegment | null;
   currentTime: number;
   style: SubtitleStyle;

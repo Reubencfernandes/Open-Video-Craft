@@ -2,13 +2,14 @@
 import { Check, ExternalLink, Eye, EyeOff, KeyRound, Pencil, Trash2 } from "lucide-react";
 import CohereIcon from "@lobehub/icons/es/Cohere/components/Color";
 import GeminiIcon from "@lobehub/icons/es/Gemini/components/Color";
+import OpenAiIcon from "@lobehub/icons/es/OpenAI/components/Mono";
 import { useState } from "react";
 
 export function ApiKeyCard(props: {
   title: string;
   description: string;
   capabilities?: string[];
-  accent?: "gemini" | "cohere";
+  accent?: "gemini" | "cohere" | "openai";
   hasKey: boolean;
   keyUrl: string;
   keyUrlLabel: string;
@@ -69,7 +70,7 @@ export function ApiKeyCard(props: {
 
   return (
     <article
-      className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b] shadow-[0_8px_28px_rgb(0_0_0_/_0.18)] transition-colors hover:bg-[#1c1c1f]"
+      className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b] transition-colors hover:bg-[#1c1c1f]"
       data-provider-card={props.accent}
     >
       <div className="flex flex-1 items-start justify-between gap-3 p-4">
@@ -101,7 +102,9 @@ export function ApiKeyCard(props: {
           </div>
         </div>
         <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/[0.045]">
-          {isGemini ? <GeminiIcon size={27} /> : <CohereIcon size={27} />}
+          {isGemini
+            ? <GeminiIcon size={27} />
+            : props.accent === "openai" ? <OpenAiIcon size={25} /> : <CohereIcon size={27} />}
         </span>
       </div>
 
@@ -176,7 +179,7 @@ export function ApiKeyCard(props: {
           </button>
           {props.hasKey ? (
             <button
-              className="inline-flex items-center justify-center gap-2 text-xs font-bold text-neutral-400 transition hover:bg-rose-400/[0.06] hover:text-rose-200 disabled:opacity-45"
+              className="inline-flex items-center justify-center gap-2 text-xs font-bold text-neutral-400 transition hover:bg-white/[0.05] hover:text-white disabled:opacity-45"
               type="button"
               disabled={props.disabled || busy}
               onClick={() => void clear()}

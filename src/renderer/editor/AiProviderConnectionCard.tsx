@@ -11,7 +11,7 @@ export function AiProviderConnectionCard(props: {
   const { provider } = props;
   if (!provider) {
     return (
-      <article className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b] shadow-[0_8px_28px_rgb(0_0_0_/_0.18)]" data-provider-card="claude" data-provider-loading="true">
+      <article className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b]" data-provider-card="claude" data-provider-loading="true">
         <div className="flex flex-1 items-start justify-between gap-3 p-4">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-white">Claude Code</h3>
@@ -41,7 +41,7 @@ export function AiProviderConnectionCard(props: {
   );
 
   return (
-    <article className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b] shadow-[0_8px_28px_rgb(0_0_0_/_0.18)] transition-colors hover:bg-[#1c1c1f]" data-provider-card="claude">
+    <article className="flex min-h-[12.5rem] min-w-0 flex-col overflow-hidden rounded-xl bg-[#18181b] transition-colors hover:bg-[#1c1c1f]" data-provider-card="claude">
       <div className="flex flex-1 items-start justify-between gap-3 p-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -89,7 +89,7 @@ export function AiProviderConnectionCard(props: {
             <PlugZap size={13} /> Reconnect
           </button>
           <button
-            className="inline-flex items-center justify-center gap-2 text-xs font-bold text-neutral-400 transition hover:bg-rose-400/[0.06] hover:text-rose-200 disabled:opacity-45"
+            className="inline-flex items-center justify-center gap-2 text-xs font-bold text-neutral-400 transition hover:bg-white/[0.05] hover:text-white disabled:opacity-45"
             type="button"
             disabled={props.busy !== null}
             onClick={() => void props.onConfigure(provider.provider, true)}

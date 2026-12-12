@@ -35,6 +35,6 @@ export function EditorNotifications(props: EditorNotificationsProps) {
   }
 
   return exportMessage ? (
-    <FloatingNotification kind="success" title="All done!" message={exportMessage} onDismiss={onDismissMessage} />
+    <FloatingNotification kind="success" title="All done!" message={exportMessage} brief={isBrief} onDismiss={onDismissMessage} />
   ) : null;
 }

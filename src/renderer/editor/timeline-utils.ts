@@ -56,7 +56,7 @@ export function syncTimelineSegments(
     .map((segment) => {
       const itemDuration = mediaDurationById.get(segment.itemId);
       const track = segment.track;
-      const lane = track === "audio" ? normalizeTimelineLane(segment.lane) : 0;
+      const lane = track === "video" ? 0 : normalizeTimelineLane(segment.lane);
       // Unknown metadata must never collapse a saved trim or source offset.
       if (!itemDuration || !Number.isFinite(itemDuration) || itemDuration <= 0) {
         return { ...segment, lane };
@@ -135,7 +135,7 @@ export function createTimelineMediaClips(
         id: segment.id,
         item,
         track: segment.track,
-        lane: segment.track === "audio" ? normalizeTimelineLane(segment.lane) : 0,
+        lane: segment.track === "video" ? 0 : normalizeTimelineLane(segment.lane),
         start: segment.start,
         duration: Math.max(0.1, segment.end - segment.start),
         sourceStart: segment.sourceStart
@@ -158,6 +158,7 @@ export function findTimelineSegmentAtTime(
 
 /** Semantic lane occupied by a media segment. */
 export function getTimelineSegmentLaneId(segment: TimelineSegment): TimelineLaneId {
+  if (segment.track === "overlay") return `overlay:${normalizeTimelineLane(segment.lane)}`;
   return segment.track === "video" ? "video" : `audio:${normalizeTimelineLane(segment.lane)}`;
 }
 
@@ -422,7 +423,7 @@ export function moveTimelineSegment(
 
   return segments.map((item) =>
     item.id === segmentId
-      ? { ...item, lane: item.track === "audio" ? nextLane : 0, start: nextStart, end: nextEnd }
+      ? { ...item, lane: item.track === "audio" ? nextLane : item.track === "overlay" ? item.lane : 0, start: nextStart, end: nextEnd }
       : item
   );
 }
@@ -611,7 +612,7 @@ export function createAudioTimelineTracks(
 export function normalizeAudioLanes(segments: TimelineSegment[]): TimelineSegment[] {
   const normalized = segments.map((segment) => ({
     ...segment,
-    lane: segment.track === "audio" ? normalizeTimelineLane(segment.lane) : 0
+    lane: segment.track === "video" ? 0 : normalizeTimelineLane(segment.lane)
   }));
   const processedAudioSegments: TimelineSegment[] = [];
   const laneById = new Map<string, number>();

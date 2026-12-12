@@ -1,3 +1,11 @@
+import { isValidClipCleanup, isValidMusicDucking, isValidVoiceCleanup } from "./audio-cleanup";
+import { isColorLut, isColorSettings } from "./color";
+import { isLanguageCode, isSubtitleTranslation } from "./translations";
+import { isTranscript } from "./transcript";
+import { isCursorSettings } from "./pointer";
+import { isCanvasSettings } from "./canvas";
+import { isKeyframe } from "./keyframes";
+import { isClipPlacement, isVideoTrackSettings } from "./tracks";
 import type {
   AudioLevelState,
   CameraContentTransform,
@@ -10,8 +18,13 @@ import type {
   SubtitleSegment,
   SubtitleWord,
   TextOverlay,
+  TimelineMarker,
   TimelineSegment,
+  LowerThird,
+  ShapeOverlay,
+  Redaction,
   TrimRange,
+  Watermark,
   ZoomEffect
 } from "./types";
 
@@ -85,6 +98,24 @@ export function validateEditorStateSnapshot(value: unknown): value is EditorStat
     isArrayOf(value.transitions ?? [], isClipTransition) &&
     isArrayOf(value.subtitles, isSubtitleSegment) &&
     isArrayOf(value.textOverlays ?? [], isTextOverlay) &&
+    isArrayOf(value.markers ?? [], isTimelineMarker) &&
+    (value.watermark === undefined || value.watermark === null || isWatermark(value.watermark)) &&
+    (value.lowerThird === undefined || value.lowerThird === null || isLowerThird(value.lowerThird)) &&
+    isArrayOf(value.redactions ?? [], isRedaction) &&
+    isArrayOf(value.shapeOverlays ?? [], isShapeOverlay) &&
+    (value.voiceCleanup === undefined || isValidVoiceCleanup(value.voiceCleanup)) &&
+    (value.musicDucking === undefined || isValidMusicDucking(value.musicDucking)) &&
+    (value.color === undefined || isColorSettings(value.color)) &&
+    isArrayOf(value.colorLuts ?? [], isColorLut) &&
+    isArrayOf(value.subtitleTranslations ?? [], isSubtitleTranslation) &&
+    (value.transcript === undefined || value.transcript === null || isTranscript(value.transcript)) &&
+    (value.cursor === undefined || value.cursor === null || isCursorSettings(value.cursor)) &&
+    (value.canvas === undefined || value.canvas === null || isCanvasSettings(value.canvas)) &&
+    (value.keyframes === undefined || (Array.isArray(value.keyframes) && value.keyframes.length <= 2000 && value.keyframes.every(isKeyframe))) &&
+    (value.videoTracks === undefined || (Array.isArray(value.videoTracks) && value.videoTracks.length <= 8 && value.videoTracks.every(isVideoTrackSettings))) &&
+    (value.subtitleShownLanguage === undefined || value.subtitleShownLanguage === null || isLanguageCode(value.subtitleShownLanguage)) &&
+    (value.brandParts === undefined || isBrandParts(value.brandParts)) &&
+    (value.pendingBrandKit === undefined || value.pendingBrandKit === null || isPendingBrandKit(value.pendingBrandKit)) &&
     (value.subtitleLanguage === null || typeof value.subtitleLanguage === "string") &&
     oneOf(value.subtitleStyle, ["clean", "karaoke", "boxed", "pop"]) &&
     oneOf(value.layoutMode, ["screen-only", "camera-only", "bubble", "bubble-fill", "presenter", "side-by-side", "side-overlap"]) &&
@@ -110,6 +141,20 @@ export function isSubtitleSegment(value: unknown): value is SubtitleSegment {
   return hasTimedId(value) && typeof value.text === "string" &&
     (value.words === undefined || isArrayOf(value.words, (word): word is SubtitleWord =>
       isRecord(word) && typeof word.text === "string" && finite(word.start) && finite(word.end) && word.end >= word.start));
+}
+
+export function isWatermark(value: unknown): value is Watermark {
+  return isRecord(value) && typeof value.importId === "string" && value.importId.length > 0 &&
+    oneOf(value.corner, ["top-left", "top-right", "bottom-left", "bottom-right"]) &&
+    finite(value.opacity) && value.opacity >= 10 && value.opacity <= 100 &&
+    finite(value.size) && value.size >= 4 && value.size <= 40;
+}
+
+export function isTimelineMarker(value: unknown): value is TimelineMarker {
+  return isRecord(value) && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+    finite(value.time) && value.time >= 0 &&
+    typeof value.title === "string" && value.title.length <= 100 &&
+    typeof value.chapter === "boolean";
 }
 
 export function isTextOverlay(value: unknown): value is TextOverlay {
@@ -148,6 +193,59 @@ function isPendingMediaImport(value: unknown): boolean {
     finite(value.timelineStart) && value.timelineStart >= 0;
 }
 
+const brandKitPartValues = ["watermark", "intro", "outro", "lower_third"] as const;
+
+export function isRedaction(value: unknown): value is Redaction {
+  return isRecord(value) && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+    typeof value.label === "string" && value.label.length <= 80 &&
+    finite(value.start) && finite(value.end) && value.start >= 0 && value.end > value.start &&
+    finite(value.x) && finite(value.y) && finite(value.width) && finite(value.height) &&
+    value.x >= 0 && value.y >= 0 && value.width >= 0.5 && value.height >= 0.5 &&
+    value.x + value.width <= 100.001 && value.y + value.height <= 100.001 &&
+    oneOf(value.style, ["blur", "pixelate", "solid"]) &&
+    finite(value.strength) && value.strength >= 1 && value.strength <= 100 &&
+    typeof value.follow === "boolean" &&
+    (value.enabled === undefined || typeof value.enabled === "boolean") &&
+    (value.track === undefined || value.track === null || (Array.isArray(value.track) && value.track.length <= 2000 &&
+      value.track.every((key) => isRecord(key) && finite(key.time) && finite(key.x) && finite(key.y))));
+}
+
+export function isShapeOverlay(value: unknown): value is ShapeOverlay {
+  if (!isRecord(value)) return false;
+  const arrow = value.kind === "arrow";
+  return typeof value.id === "string" && value.id.length > 0 && value.id.length <= 128 &&
+    oneOf(value.kind, ["arrow", "box", "highlight", "step", "callout", "spotlight"]) &&
+    finite(value.start) && finite(value.end) && value.start >= 0 && value.end > value.start &&
+    finite(value.x) && finite(value.y) && finite(value.width) && finite(value.height) &&
+    value.x >= 0 && value.y >= 0 && value.x <= 100 && value.y <= 100 &&
+    value.x + value.width >= -0.001 && value.x + value.width <= 100.001 &&
+    value.y + value.height >= -0.001 && value.y + value.height <= 100.001 &&
+    (arrow ? Math.hypot(value.width, value.height) >= 1 : value.width >= 0.5 && value.height >= 0.5) &&
+    typeof value.color === "string" && /^#[0-9a-f]{6}$/i.test(value.color) &&
+    finite(value.lineWidth) && value.lineWidth >= 1 && value.lineWidth <= 24 &&
+    oneOf(value.animation, ["none", "draw", "pop"]) &&
+    (value.text === undefined || (typeof value.text === "string" && value.text.length <= 120));
+}
+
+export function isLowerThird(value: unknown): value is LowerThird {
+  return isRecord(value) && finite(value.start) && finite(value.end) && value.start >= 0 && value.end > value.start &&
+    typeof value.name === "string" && value.name.length <= 80 &&
+    typeof value.role === "string" && value.role.length <= 120 &&
+    typeof value.color === "string" && /^#[0-9a-f]{6}$/i.test(value.color) &&
+    (value.fontFamily === undefined || oneOf(value.fontFamily, ["sans", "rounded", "serif", "mono"]));
+}
+
+function isBrandParts(value: unknown): boolean {
+  return isRecord(value) &&
+    (value.introSegmentId === null || typeof value.introSegmentId === "string") &&
+    (value.outroSegmentId === null || typeof value.outroSegmentId === "string");
+}
+
+function isPendingBrandKit(value: unknown): boolean {
+  return isRecord(value) && typeof value.requestId === "string" && value.requestId.length > 0 &&
+    Array.isArray(value.parts) && value.parts.every((part) => oneOf(part, brandKitPartValues));
+}
+
 function isPendingMusicGeneration(value: unknown): boolean {
   return isRecord(value) && typeof value.requestId === "string" && value.requestId.length > 0 &&
     oneOf(value.engine, ["lyria-clip", "lyria-pro"]) &&
@@ -160,10 +258,13 @@ function isEditorMutation(value: unknown): value is EditorMutation {
     (value.editId === null || typeof value.editId === "string") && (value.summary === null || typeof value.summary === "string");
 }
 
-function isTimelineSegment(value: unknown): value is TimelineSegment {
-  return hasTimedId(value) && typeof value.itemId === "string" && oneOf(value.track, ["video", "audio"]) &&
+export function isTimelineSegment(value: unknown): value is TimelineSegment {
+  return hasTimedId(value) && typeof value.itemId === "string" && oneOf(value.track, ["video", "audio", "overlay"]) &&
+    (value.placement === undefined || (value.track === "overlay" && isClipPlacement(value.placement))) &&
     finite(value.lane) && Number.isSafeInteger(value.lane) && value.lane >= 0 && finite(value.sourceStart) && value.sourceStart >= 0 &&
-    (value.pendingDuration === undefined || typeof value.pendingDuration === "boolean");
+    (value.pendingDuration === undefined || typeof value.pendingDuration === "boolean") &&
+    (value.cleanup === undefined || isValidClipCleanup(value.cleanup)) &&
+    (value.color === undefined || isColorSettings(value.color));
 }
 
 function isZoomEffect(value: unknown): value is ZoomEffect {
@@ -185,7 +286,7 @@ function isCameraContentTransform(value: unknown): value is CameraContentTransfo
   return isXYZ(value, ["x", "y", "scale"]) && typeof value.mirrored === "boolean";
 }
 
-function isAudioLevels(value: unknown): value is AudioLevelState {
+export function isAudioLevels(value: unknown): value is AudioLevelState {
   return isRecord(value) && Object.values(value).every((level) =>
     isRecord(level) && finite(level.volume) && typeof level.muted === "boolean");
 }

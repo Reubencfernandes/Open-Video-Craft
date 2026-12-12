@@ -145,4 +145,101 @@ describe("timeline composition export", () => {
     const [redChannel, , blueChannel] = frame.stdout as unknown as Buffer;
     expect(redChannel).toBeGreaterThan(blueChannel * 2);
   }, 60_000);
+
+  it("zooms toward the target even when the zoom starts after the first frame", async () => {
+    const ffmpeg = resolveFfmpegPath();
+    const source = path.join(directory, "zoom-right-source.mp4");
+    const output = path.join(directory, "zoom-right.mp4");
+    await exec(ffmpeg, [
+      "-y", "-f", "lavfi", "-i",
+      "color=c=blue:s=320x180:r=30:d=2,drawbox=x=0:y=0:w=160:h=180:color=red:t=fill",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", source
+    ]);
+    await exportTimelineComposition({
+      videoSegments: [
+        { id: "zoom-right", path: source, kind: "video", start: 0, end: 2, sourceStart: 0, volume: 1, hasAudio: false }
+      ],
+      audioSegments: [],
+      // Not zoomed on the first frame, then 2x on the right (blue) half.
+      zoomEffects: [{ start: 0.5, end: 2, speed: "fast", easing: "ease-in-out", scale: 2, targetX: 100, targetY: 50 }],
+      outputPath: output,
+      format: "mp4",
+      resolution: "720p",
+      trimStart: 0,
+      trimEnd: null
+    });
+    const frame = await exec(ffmpeg, [
+      "-i", output, "-ss", "1.5", "-frames:v", "1", "-vf", "scale=1:1",
+      "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"
+    ], { encoding: "buffer" as any, maxBuffer: 1024 * 1024 } as any);
+    const [redChannel, , blueChannel] = frame.stdout as unknown as Buffer;
+    expect(blueChannel).toBeGreaterThan(redChannel * 2);
+  }, 60_000);
+
+  it("renders a 9:16 export at 60 fps with the edit centred over a blurred fill", async () => {
+    const ffmpeg = resolveFfmpegPath();
+    const source = path.join(directory, "tall-source.mp4");
+    const tone = path.join(directory, "tall-tone.wav");
+    const subtitles = path.join(directory, "tall.srt");
+    const output = path.join(directory, "tall.mp4");
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "color=c=red:s=320x180:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", source]);
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-ar", "48000", tone]);
+    await fs.writeFile(subtitles, "1\r\n00:00:00,100 --> 00:00:00,900\r\nTall captions\r\n");
+    await exportTimelineComposition({
+      videoSegments: [{ path: source, kind: "video", start: 0, end: 1, sourceStart: 0, volume: 1, hasAudio: false }],
+      audioSegments: [{ path: tone, start: 0, end: 1, sourceStart: 0, volume: 1 }],
+      outputPath: output, format: "mp4", resolution: "720p", trimStart: 0, trimEnd: null,
+      shape: "tall", frameRate: 60, quality: "small", subtitlePath: subtitles
+    });
+    const probe = await exec(ffmpeg, ["-i", output]).catch((error: any) => error);
+    const diagnostics = `${probe.stderr ?? ""}`;
+    expect(diagnostics).toMatch(/720x1280/);
+    expect(diagnostics).toMatch(/60 fps/);
+    expect(diagnostics).toMatch(/Audio:/);
+  }, 60_000);
+
+  it("renders a silent looping GIF at 480 px and 15 fps", async () => {
+    const ffmpeg = resolveFfmpegPath();
+    const source = path.join(directory, "gif-source.mp4");
+    const tone = path.join(directory, "gif-tone.wav");
+    const output = path.join(directory, "clip.gif");
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", source]);
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-ar", "48000", tone]);
+    await exportTimelineComposition({
+      videoSegments: [{ path: source, kind: "video", start: 0, end: 1, sourceStart: 0, volume: 1, hasAudio: false }],
+      audioSegments: [{ path: tone, start: 0, end: 1, sourceStart: 0, volume: 1 }],
+      outputPath: output, format: "gif", resolution: "1080p", trimStart: 0, trimEnd: null
+    });
+    const probe = await exec(ffmpeg, ["-i", output]).catch((error: any) => error);
+    const diagnostics = `${probe.stderr ?? ""}`;
+    expect(diagnostics).toMatch(/Video: gif/);
+    expect(diagnostics).toMatch(/480x270/);
+    // GIF stores delays in hundredths of a second, so FFmpeg reports 16.67 fps at a 15 fps base.
+    expect(diagnostics).toMatch(/15 tbr/);
+    expect(diagnostics).not.toMatch(/Audio:/);
+  }, 60_000);
+
+  it("exports only the mixed sound as MP3, and refuses a silent timeline", async () => {
+    const ffmpeg = resolveFfmpegPath();
+    const source = path.join(directory, "mp3-source.mp4");
+    const tone = path.join(directory, "mp3-tone.wav");
+    const output = path.join(directory, "sound.mp3");
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", source]);
+    await exec(ffmpeg, ["-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-ar", "48000", tone]);
+    const segment = { path: source, kind: "video" as const, start: 0, end: 1, sourceStart: 0, volume: 1, hasAudio: false };
+    await exportTimelineComposition({
+      videoSegments: [segment],
+      audioSegments: [{ path: tone, start: 0, end: 1, sourceStart: 0, volume: 1 }],
+      outputPath: output, format: "mp3", resolution: "1080p", trimStart: 0, trimEnd: null
+    });
+    const probe = await exec(ffmpeg, ["-i", output]).catch((error: any) => error);
+    const diagnostics = `${probe.stderr ?? ""}`;
+    expect(diagnostics).toMatch(/Audio: mp3/);
+    expect(diagnostics).not.toMatch(/Video:/);
+
+    await expect(exportTimelineComposition({
+      videoSegments: [segment], audioSegments: [],
+      outputPath: path.join(directory, "silent.mp3"), format: "mp3", resolution: "1080p", trimStart: 0, trimEnd: null
+    })).rejects.toThrow("no sound");
+  }, 60_000);
 });

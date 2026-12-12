@@ -13,7 +13,8 @@ import {
   chooseExportPath as showExportPathDialog,
   type SecurityScopedBookmarkHandler
 } from "./file-dialogs";
-import { exportVideo } from "./ffmpeg";
+import { exportVideo, probeMediaDurationMs, writeExportThumbnail } from "./ffmpeg";
+import { uniqueExportPath } from "./export-targets";
 import { exportEditorProjectToPath, retimeTextOverlaysForSpeed } from "./composition-export";
 import type { ProjectStore } from "./project-store";
 import type { ExportJobControl } from "./export-jobs";
@@ -22,7 +23,7 @@ import {
   writeSubtitleSidecar,
   writeTemporarySubtitleSidecar
 } from "./subtitle-export";
-import type { ExportVideoRequest, ExportVideoResult } from "../shared/types";
+import type { ExportSubtitleMode, ExportVideoRequest, ExportVideoResult } from "../shared/types";
 
 export interface EditorExportContext {
   projectStore: ProjectStore;
@@ -30,6 +31,11 @@ export interface EditorExportContext {
   getDialogParentWindow: () => BrowserWindow | null;
   activateSecurityScopedResource?: SecurityScopedBookmarkHandler;
   control?: ExportJobControl;
+  /**
+   * Turns the dialog's `outputPath` into the path to write, refusing one main
+   * cannot vouch for (see ExportTargets). Without it such requests fail.
+   */
+  resolveOutputPath?: (requested: string, format: ExportVideoRequest["format"]) => Promise<string>;
 }
 
 type ExportSource = {
@@ -77,10 +83,16 @@ export async function exportEditorVideo(
   context: EditorExportContext
 ): Promise<ExportVideoResult | null> {
   const plan = await planExport(request, context);
-  const outputPath = await showExportPathDialog(context.getDialogParentWindow(), {
-    format: request.format,
-    name: plan.name
-  }, context.activateSecurityScopedResource);
+  let outputPath: string | null;
+  if (request.outputPath !== undefined) {
+    if (!context.resolveOutputPath) throw new Error("Pick where to save the export again.");
+    outputPath = await context.resolveOutputPath(request.outputPath, request.format);
+  } else {
+    outputPath = await showExportPathDialog(context.getDialogParentWindow(), {
+      format: request.format,
+      name: plan.name
+    }, context.activateSecurityScopedResource);
+  }
 
   if (!outputPath) {
     return null;
@@ -90,6 +102,10 @@ export async function exportEditorVideo(
     const result = plan.kind === "timeline"
       ? await exportProjectTimelineToPath(request, context, plan, outputPath)
       : await exportEditorVideoToPath(request, context, plan.source, outputPath);
+    if (request.thumbnail && request.format !== "mp3") {
+      context.control?.onProgress(100, "Saving thumbnail…");
+      result.thumbnailPath = await saveThumbnail(result.path);
+    }
     context.control?.onProgress(100, "Export complete.");
     return result;
   } catch (error) {
@@ -101,6 +117,33 @@ export async function exportEditorVideo(
     }
     throw error;
   }
+}
+
+/**
+ * A PNG from the middle of the finished export, next to it. A thumbnail is a
+ * bonus: failing to make one leaves the export itself intact.
+ */
+async function saveThumbnail(exportPath: string): Promise<string | null> {
+  try {
+    const extension = path.extname(exportPath);
+    const pngPath = await uniqueExportPath(`${exportPath.slice(0, exportPath.length - extension.length)}.png`);
+    const durationMs = await probeMediaDurationMs(exportPath);
+    await writeExportThumbnail(exportPath, pngPath, durationMs ? durationMs / 2000 : 0);
+    return pngPath;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Audio has no picture to burn captions into, so "burn in" means none there;
+ * GIFs and audio can't carry subtitle tracks, so those become .srt files.
+ */
+export function getEffectiveSubtitleMode(request: Pick<ExportVideoRequest, "format" | "subtitleMode">): ExportSubtitleMode {
+  const mode = request.subtitleMode ?? "burn-in";
+  if (request.format === "mp3" && mode === "burn-in") return "none";
+  if ((request.format === "mp3" || request.format === "gif") && mode === "tracks") return "sidecar";
+  return mode;
 }
 
 function exportProjectTimelineToPath(
@@ -116,9 +159,15 @@ function exportProjectTimelineToPath(
     outputPath,
     format: request.format,
     resolution: request.resolution,
-    subtitleMode: request.subtitleMode ?? "burn-in",
+    frameRate: request.frameRate,
+    quality: request.quality,
+    shape: request.shape,
+    subtitleMode: getEffectiveSubtitleMode(request),
+    subtitleLanguage: request.subtitleLanguage,
     trimStart: request.trimStart,
     trimEnd: request.trimEnd,
+    chapters: request.chapters,
+    chaptersText: request.chaptersText,
     control: context.control
   });
 }
@@ -129,7 +178,9 @@ async function exportEditorVideoToPath(
   source: ExportSource,
   outputPath: string
 ): Promise<ExportVideoResult> {
-  const subtitleMode = request.subtitleMode ?? "burn-in";
+  // An imported video has one subtitle track and no translations: tracks become a file.
+  const requestedMode = getEffectiveSubtitleMode(request);
+  const subtitleMode = requestedMode === "tracks" ? "sidecar" : requestedMode;
   const trimStart = Math.max(0, request.trimStart);
   const trimEnd =
     request.trimEnd && request.trimEnd > request.trimStart ? request.trimEnd : null;
@@ -167,6 +218,9 @@ async function exportEditorVideoToPath(
       outputPath,
       format: request.format,
       resolution: request.resolution,
+      frameRate: request.frameRate,
+      quality: request.quality,
+      shape: request.shape,
       trimStart,
       trimEnd,
       sourceAudioVolume: request.volume,

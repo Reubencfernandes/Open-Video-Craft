@@ -2,6 +2,10 @@
  * Subtitles tool: speech-to-text (on-device Whisper or a cloud provider),
  * style selection, per-subtitle text editing, and read-only timing details.
  */
+import { SubtitleLanguagesSection } from "./SubtitleLanguagesSection";
+import type { SubtitleLanguagesProps } from "./SubtitleLanguagesSection";
+import { TranscriptView } from "./TranscriptView";
+import type { TranscriptViewProps } from "./TranscriptView";
 import { Captions, ChevronDown, WandSparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ProviderKeysView, SttProviderId } from "../../../shared/types";
@@ -69,7 +73,10 @@ export function SubtitlesPanel(props: {
   onStyleChange: (style: SubtitleStyle) => void;
   onUpdateSubtitle: (id: string, updates: Partial<SubtitleSegment>) => void;
   onSelectSubtitle: (subtitleId: string | null) => void;
+  languages?: SubtitleLanguagesProps;
+  transcript?: TranscriptViewProps;
 }) {
+  const [view, setView] = useState<"subtitles" | "transcript">("subtitles");
   const orderedSubtitles = [...props.subtitles].sort(
     (left, right) =>
       left.start - right.start ||
@@ -107,8 +114,46 @@ export function SubtitlesPanel(props: {
     });
   }, [subtitleIdsKey]);
 
+  const viewToggle = props.transcript ? (
+    <div className="grid grid-cols-2 gap-0.5 rounded-[10px] bg-white/[0.06] p-[3px]" role="tablist" aria-label="Subtitles view">
+      {(["subtitles", "transcript"] as const).map((option) => (
+        <button
+          key={option}
+          className={`h-8 min-w-0 truncate rounded-lg text-xs font-bold transition ${view === option ? "bg-white text-[#111827]" : "text-neutral-400 hover:text-white"}`}
+          type="button"
+          role="tab"
+          aria-selected={view === option}
+          data-subtitles-view={option}
+          onClick={() => setView(option)}
+        >
+          {option === "subtitles" ? "Subtitles" : "Transcript"}
+        </button>
+      ))}
+    </div>
+  ) : null;
+
+  if (props.transcript && view === "transcript") {
+    return (
+      <div className="grid min-h-0 content-start gap-3 overflow-auto">
+        {viewToggle}
+        {props.transcript.sentences.length > 0 ? (
+          <TranscriptView {...props.transcript} />
+        ) : (
+          <div className="grid gap-2 rounded-lg border border-dashed border-white/10 p-4 text-center">
+            <span className="text-sm font-bold text-slate-300">No transcript yet</span>
+            <span className="text-[11.5px] leading-4 text-[#8a8a8a]">Auto-generate subtitles first; the transcript comes from their word timings.</span>
+            <button className="mx-auto text-[12px] font-semibold text-white underline decoration-white/30 underline-offset-2" type="button" onClick={() => setView("subtitles")}>
+              Go to subtitles
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="grid min-h-0 content-start gap-3 overflow-auto">
+      {viewToggle}
       <BubbleActionButton
         className="min-h-11 w-full rounded-xl px-3 text-sm font-extrabold"
         onClick={props.onAddSubtitle}
@@ -116,7 +161,7 @@ export function SubtitlesPanel(props: {
         <Captions className="shrink-0" size={16} />
         <span className="truncate">Add subtitle</span>
       </BubbleActionButton>
-      <p className="text-[0.68rem] leading-4 text-slate-500">
+      <p className="text-[0.69rem] leading-4 text-neutral-400">
         {isCloudProvider
           ? "Cloud transcription sends the project audio to the selected provider using your API key."
           : "First use downloads the on-device speech model and requires an internet connection. Transcription then runs in a background worker."}{" "}
@@ -152,8 +197,8 @@ export function SubtitlesPanel(props: {
           <X size={13} /> Cancel transcription
         </button>
       ) : null}
-      <div className="grid gap-2 rounded-lg border border-white/[0.08] p-3 text-xs">
-        <div className="grid gap-1">
+      <div className="grid gap-2.5 text-xs" data-subtitle-model-settings>
+        <div className="grid gap-2">
           <span className="font-bold text-slate-400">Model</span>
           <FloatingSelect
             ariaLabel="Model"
@@ -167,7 +212,7 @@ export function SubtitlesPanel(props: {
           />
         </div>
         {props.sttProvider === "cohere" ? (
-          <div className="grid gap-1">
+          <div className="grid gap-2">
             <span className="font-bold text-slate-400">Spoken language</span>
             <FloatingSelect
               ariaLabel="Spoken language"
@@ -191,15 +236,15 @@ export function SubtitlesPanel(props: {
         ) : null}
         {props.sttProvider === "whisper-local" ? (
           <>
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <span className="font-bold text-slate-400">Spoken language</span>
+            <div className="flex min-w-0 items-baseline justify-between gap-3">
+              <span className="flex-none font-bold text-slate-400">Spoken language</span>
               <span className="min-w-0 truncate text-right font-semibold text-white">
                 Auto-detect (any language)
               </span>
             </div>
             {props.subtitleLanguage !== "Auto-detected" ? (
-              <div className="flex min-w-0 items-center justify-between gap-3">
-                <span className="font-bold text-slate-400">Detected</span>
+              <div className="flex min-w-0 items-baseline justify-between gap-3">
+                <span className="flex-none font-bold text-slate-400">Detected</span>
                 <span className="min-w-0 truncate text-right font-semibold text-white">
                   {props.subtitleLanguage}
                 </span>
@@ -207,24 +252,30 @@ export function SubtitlesPanel(props: {
             ) : null}
           </>
         ) : (
-          <div className="flex min-w-0 items-center justify-between gap-3">
-            <span className="font-bold text-slate-400">Language</span>
+          <div className="flex min-w-0 items-baseline justify-between gap-3">
+            <span className="flex-none font-bold text-slate-400">Language</span>
             <span className="min-w-0 truncate text-right font-semibold text-white">{props.subtitleLanguage}</span>
           </div>
         )}
       </div>
       <div className="grid gap-2">
         <span className="text-xs font-bold text-slate-400">Subtitle style</span>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] gap-1.5 rounded-lg border border-white/[0.06] p-1.5">
+        <div
+          className="grid grid-cols-4 gap-0.5 rounded-[10px] bg-white/[0.06] p-[3px]"
+          role="radiogroup"
+          aria-label="Subtitle style"
+        >
           {subtitleStyleOptions.map((option) => (
             <button
-              className={`editor-choice-button min-h-9 whitespace-nowrap rounded-md px-2 text-center text-xs font-bold ${
+              className={`editor-choice-button h-8 min-w-0 truncate whitespace-nowrap rounded-lg px-1 text-center text-xs font-bold ${
                 props.subtitleStyle === option.id
                   ? "bg-white text-[#111827]"
-                  : "bg-white/[0.04] text-slate-300 hover:bg-white/10 hover:text-white"
+                  : "bg-transparent text-neutral-400 hover:text-white"
               }`}
               type="button"
+              role="radio"
               key={option.id}
+              aria-checked={props.subtitleStyle === option.id}
               aria-pressed={props.subtitleStyle === option.id}
               onClick={() => props.onStyleChange(option.id)}
             >
@@ -233,16 +284,13 @@ export function SubtitlesPanel(props: {
           ))}
         </div>
       </div>
+      {props.languages && props.subtitles.length > 0 ? <SubtitleLanguagesSection {...props.languages} /> : null}
       {props.subtitles.length === 0 ? (
         <div className="rounded-lg border border-dashed border-white/10 p-4 text-center text-sm font-bold text-slate-400">
           No subtitles
         </div>
       ) : (
-        <div className="relative grid" data-subtitle-timeline>
-          <span
-            aria-hidden="true"
-            className="subtitle-timeline-spine pointer-events-none absolute bottom-5 left-[0.4375rem] top-4 w-px bg-white/[0.09]"
-          />
+        <div className="relative grid gap-1.5" data-subtitle-timeline>
           {orderedSubtitles.map((subtitle, index) => {
             const isActive = isSubtitleActiveAtTime(subtitle, props.currentTime);
             const isSelected = expandedSubtitleId === subtitle.id;
@@ -252,6 +300,7 @@ export function SubtitlesPanel(props: {
               <SubtitleTimelineItem
                 key={subtitle.id}
                 subtitle={subtitle}
+                currentTime={props.currentTime}
                 nextSubtitleId={nextSubtitle?.id ?? null}
                 connectorProgress={nextSubtitle
                   ? props.currentTime >= nextSubtitle.start
@@ -280,6 +329,7 @@ export function SubtitlesPanel(props: {
 
 function SubtitleTimelineItem(props: {
   subtitle: SubtitleSegment;
+  currentTime: number;
   nextSubtitleId: string | null;
   connectorProgress: number | null;
   active: boolean;
@@ -292,15 +342,18 @@ function SubtitleTimelineItem(props: {
   const surfaceClassName = props.active
     ? "subtitle-timeline-card-active text-white"
     : props.selected
-      ? "bg-white/[0.075] text-white"
+      ? "bg-white/[0.06] text-white"
       : "bg-transparent text-neutral-400 hover:bg-white/[0.045] hover:text-neutral-200";
+  const cueProgress = props.active
+    ? Math.max(0, Math.min(1, (props.currentTime - props.subtitle.start) / Math.max(0.001, props.subtitle.end - props.subtitle.start)))
+    : 0;
 
   return (
-    <div className="relative min-w-0 pb-2 pl-6">
+    <div className="relative min-w-0 pl-6">
       {props.nextSubtitleId ? (
         <span
           aria-hidden="true"
-          className="subtitle-timeline-connector pointer-events-none absolute left-[0.4375rem] top-[1.04rem] z-0 h-full w-px"
+          className="subtitle-timeline-connector pointer-events-none absolute left-[0.34rem] top-[1.56rem] z-0 h-[calc(100%-0.25rem)] w-1"
           data-subtitle-connector={`${props.subtitle.id}:${props.nextSubtitleId}`}
         >
           {props.connectorProgress !== null && props.connectorProgress > 0 ? (
@@ -314,21 +367,21 @@ function SubtitleTimelineItem(props: {
       ) : null}
       <span
         aria-hidden="true"
-        className={`subtitle-timeline-marker absolute left-1 top-[0.82rem] z-[1] size-[0.4375rem] rounded-full transition-[background-color,transform] duration-200 ${
+        className={`subtitle-timeline-marker absolute z-[1] rounded-full transition-[background-color,width,height] duration-200 ${
           props.active
-            ? "scale-110 bg-[#ff3b5c]"
+            ? "left-[0.031rem] top-[0.56rem] size-3.5 bg-[#ff4b4b]"
             : props.passed
-              ? "bg-[#ff3b5c]"
-              : "bg-neutral-600"
+              ? "left-[0.156rem] top-[0.69rem] size-2.5 bg-[#ff4b4b]"
+              : "left-[0.156rem] top-[0.69rem] size-2.5 bg-neutral-600"
         }`}
         data-subtitle-marker-state={props.active ? "active" : props.passed ? "passed" : "future"}
       />
       <div
-        className={`subtitle-timeline-card overflow-hidden rounded-xl transition-[background-color,color] duration-300 ${surfaceClassName}`}
+        className={`subtitle-timeline-card relative overflow-hidden rounded-xl transition-[background-color,color] duration-300 ${surfaceClassName}`}
         data-active-subtitle-section={props.active ? "true" : undefined}
       >
         <button
-          className="group grid w-full min-w-0 gap-1 bg-transparent px-3 py-2.5 text-left"
+          className={`group grid w-full min-w-0 gap-1 bg-transparent px-3 pt-2.5 text-left ${props.active ? "pb-3.5" : "pb-2.5"}`}
           type="button"
           aria-controls={editorId}
           aria-current={props.active ? "true" : undefined}
@@ -339,26 +392,38 @@ function SubtitleTimelineItem(props: {
         >
           <span className="flex min-w-0 items-center justify-between gap-2">
             <span
-              className={`min-w-0 truncate text-[0.62rem] font-bold uppercase tracking-[0.08em] tabular-nums transition-colors ${
-                props.active ? "text-[#ff6b82]" : "text-neutral-600 group-hover:text-neutral-500"
+              className={`min-w-0 truncate text-[0.62rem] font-bold tracking-[0.08em] tabular-nums transition-colors ${
+                props.active ? "text-[#ff6b6b]" : "text-neutral-500 group-hover:text-neutral-400"
               }`}
             >
-              {formatSubtitleTimecode(props.subtitle.start)} — {formatSubtitleTimecode(props.subtitle.end)}
+              {formatSubtitleTimecode(props.subtitle.start)} – {formatSubtitleTimecode(props.subtitle.end)}
             </span>
-            <ChevronDown
-              className={`shrink-0 transition-transform duration-300 ${props.selected ? "rotate-180 text-white" : "text-neutral-600"}`}
-              size={14}
-            />
+            <span className="inline-flex shrink-0 items-center gap-2">
+              {props.active ? (
+                <span className="inline-flex items-center gap-[5px] text-[0.59rem] font-extrabold uppercase tracking-[0.1em] text-[#ff6b6b]">
+                  <span aria-hidden="true" className="inline-flex h-[9px] items-end gap-[1.5px]">
+                    <span className="h-[5px] w-0.5 rounded-[1px] bg-current" />
+                    <span className="h-[9px] w-0.5 rounded-[1px] bg-current" />
+                    <span className="h-1.5 w-0.5 rounded-[1px] bg-current" />
+                  </span>
+                  Playing now
+                </span>
+              ) : null}
+              <ChevronDown
+                className={`shrink-0 transition-transform duration-300 ${props.selected ? "rotate-180 text-white" : "text-neutral-500"}`}
+                size={14}
+              />
+            </span>
           </span>
           <span className="whitespace-normal break-words text-[0.82rem] font-semibold leading-5">
             {props.subtitle.text}
           </span>
-          {props.active ? (
-            <span className="text-[0.58rem] font-bold uppercase tracking-[0.1em] text-[#ff6b82]">
-              Playing now
-            </span>
-          ) : null}
         </button>
+        {props.active ? (
+          <span aria-hidden="true" className="absolute inset-x-3 bottom-1.5 h-0.5 overflow-hidden rounded-sm bg-white/[0.08]" data-subtitle-cue-progress>
+            <span className="block h-full bg-[#ff4b4b]" style={{ width: `${cueProgress * 100}%` }} />
+          </span>
+        ) : null}
 
         <div
           className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] ${
@@ -377,7 +442,7 @@ function SubtitleTimelineItem(props: {
               <label className="grid gap-1.5 text-[0.62rem] font-bold uppercase tracking-[0.08em] text-neutral-500">
                 <span>Subtitle text</span>
                 <textarea
-                  className="min-h-20 resize-y rounded-lg border border-white/[0.09] bg-black/25 p-2.5 text-xs font-semibold normal-case leading-5 tracking-normal text-white outline-none transition-[border-color,background-color,box-shadow] placeholder:text-neutral-600 focus:border-white/25 focus:bg-black/35 focus:shadow-[0_0_0_3px_rgb(255_255_255_/_0.05)] disabled:opacity-50"
+                  className="min-h-20 resize-y rounded-lg border border-white/[0.09] bg-black/25 p-2.5 text-xs font-semibold normal-case leading-5 tracking-normal text-white outline-none transition-[border-color,background-color,box-shadow] placeholder:text-neutral-600 focus:border-white/25 focus:bg-black/35 disabled:opacity-50"
                   value={props.subtitle.text}
                   disabled={!props.selected}
                   onChange={(event) => props.onUpdate({ text: event.target.value })}

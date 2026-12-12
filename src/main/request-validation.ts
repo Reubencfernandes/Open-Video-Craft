@@ -4,6 +4,9 @@
  * request is asserted before use. These guards are pure (no app state).
  */
 import type {
+  AssistantEngine,
+  AssistantRestoreRequest,
+  AssistantSendRequest,
   DeviceSelection,
   ExportVideoRequest,
   ClaudeChatSendRequest,
@@ -18,7 +21,8 @@ import type {
   SttTranscribeSource,
   UpdateProviderKeysRequest
 } from "../shared/types";
-import { isTextOverlay, validateEditorStateSnapshot } from "../shared/editor-domain";
+import { assistantEngines, exportResolutions, exportVideoFormats } from "../shared/types";
+import { isLanguageCode, isTextOverlay, validateEditorStateSnapshot } from "../shared/editor-domain";
 
 export function assertStartRecordingRequest(
   value: unknown
@@ -75,8 +79,15 @@ export function assertExportVideoRequest(value: unknown): asserts value is Expor
     !isUuid(request.jobId) ||
     !request.source ||
     !sourceIdValid ||
-    !["mp4", "webm", "mov"].includes(request.format ?? "") ||
-    !["source", "720p", "1080p", "1440p"].includes(request.resolution ?? "") ||
+    !(exportVideoFormats as readonly string[]).includes(request.format ?? "") ||
+    !(exportResolutions as readonly string[]).includes(request.resolution ?? "") ||
+    (request.frameRate !== undefined && request.frameRate !== 30 && request.frameRate !== 60) ||
+    (request.quality !== undefined && !["small", "balanced", "best"].includes(request.quality)) ||
+    (request.shape !== undefined && !["wide", "tall", "square", "portrait"].includes(request.shape)) ||
+    (request.thumbnail !== undefined && typeof request.thumbnail !== "boolean") ||
+    (request.chapters !== undefined && typeof request.chapters !== "boolean") ||
+    (request.chaptersText !== undefined && typeof request.chaptersText !== "boolean") ||
+    (request.outputPath !== undefined && !isNonEmptyBoundedString(request.outputPath, 4096)) ||
     typeof request.trimStart !== "number" || !Number.isFinite(request.trimStart) || request.trimStart < 0 ||
     (request.trimEnd !== null && (typeof request.trimEnd !== "number" || !Number.isFinite(request.trimEnd) || request.trimEnd < 0)) ||
     typeof request.volume !== "number" || !Number.isFinite(request.volume) || request.volume < 0 || request.volume > 4 ||
@@ -91,7 +102,8 @@ export function assertExportVideoRequest(value: unknown): asserts value is Expor
       Number.isFinite(subtitle.end) &&
       subtitle.end >= subtitle.start
     ) ||
-    (request.subtitleMode !== undefined && !["burn-in", "sidecar", "none"].includes(request.subtitleMode)) ||
+    (request.subtitleMode !== undefined && !["burn-in", "sidecar", "tracks", "none"].includes(request.subtitleMode)) ||
+    (request.subtitleLanguage !== undefined && request.subtitleLanguage !== null && !isLanguageCode(request.subtitleLanguage)) ||
     (request.textOverlays !== undefined &&
       (!Array.isArray(request.textOverlays) || !request.textOverlays.every(isTextOverlay)))
   ) {
@@ -188,6 +200,7 @@ export function assertUpdateProviderKeysRequest(
       !["whisper-local", "cohere", "gemini"].includes(request.sttProvider)) ||
     !keyValid(request.cohereApiKey) ||
     !keyValid(request.geminiApiKey) ||
+    !keyValid(request.openaiApiKey) ||
     (request.cohereLanguage !== undefined &&
       !(typeof request.cohereLanguage === "string" && /^[a-z]{2}$/.test(request.cohereLanguage)))
   ) {
@@ -196,7 +209,7 @@ export function assertUpdateProviderKeysRequest(
 }
 
 export function assertProviderKeyId(value: unknown): asserts value is ProviderKeyId {
-  if (value !== "cohere" && value !== "gemini") {
+  if (value !== "cohere" && value !== "gemini" && value !== "openai") {
     throw new Error("Invalid provider key.");
   }
 }
@@ -295,4 +308,43 @@ export function assertGeminiChatSendRequest(
   ) {
     throw new Error("Invalid AI chat request.");
   }
+}
+
+export function assertAssistantSendRequest(value: unknown): asserts value is AssistantSendRequest {
+  const request = value as Partial<AssistantSendRequest> | null;
+  if (
+    !request ||
+    typeof request !== "object" ||
+    !assistantEngines.includes(request.engine as AssistantEngine) ||
+    !isNonEmptyBoundedString(request.projectId, 128) ||
+    typeof request.message !== "string" ||
+    request.message.trim().length === 0 ||
+    request.message.length > 8000
+  ) {
+    throw new Error("Invalid AI chat request.");
+  }
+}
+
+export function assertAssistantRestoreRequest(value: unknown): asserts value is AssistantRestoreRequest {
+  const request = value as Partial<AssistantRestoreRequest> | null;
+  if (
+    !request ||
+    typeof request !== "object" ||
+    !assistantEngines.includes(request.engine as AssistantEngine) ||
+    !isNonEmptyBoundedString(request.projectId, 128) ||
+    !Array.isArray(request.messages) ||
+    request.messages.length > 200 ||
+    !request.messages.every((message) =>
+      message &&
+      (message.role === "user" || message.role === "assistant") &&
+      typeof message.id === "string" && message.id.length <= 128 &&
+      typeof message.text === "string" && message.text.length <= 20_000
+    )
+  ) {
+    throw new Error("Invalid chat history.");
+  }
+}
+
+export function assertAssistantEngine(value: unknown): asserts value is AssistantEngine {
+  if (!assistantEngines.includes(value as AssistantEngine)) throw new Error("Invalid AI engine.");
 }

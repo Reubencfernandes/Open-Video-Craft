@@ -73,7 +73,7 @@ export function AiConnectionDialog(props: {
 
   return (
     <div className="fixed inset-0 z-[80] grid min-h-0 place-items-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm outline-none" role="dialog" aria-modal="true" aria-label="AI connection" ref={dialogRef}>
-      <section className="flex max-h-[calc(100dvh-2rem)] w-full max-w-5xl min-h-0 flex-col overflow-hidden rounded-2xl bg-[#101012] shadow-2xl">
+      <section className="flex max-h-[calc(100dvh-2rem)] w-full max-w-5xl min-h-0 flex-col overflow-hidden rounded-2xl bg-[#101012] shadow-[inset_0_0_0_1px_rgb(255_255_255_/_0.06)]">
         <header className="flex shrink-0 items-start justify-between gap-4 px-6 pb-3 pt-5">
           <div className="min-w-0">
             <h2 className="text-lg font-bold tracking-tight text-white">Set up AI connections</h2>
@@ -129,6 +129,21 @@ export function AiConnectionDialog(props: {
                 onClear={() => updateKeys({ geminiApiKey: null })}
               />
             ) : null}
+            {filter === "all" || filter === "editing" ? (
+              <ApiKeyCard
+                title="OpenAI"
+                description="Edit with GPT in the AI panel. No CLI needed: the app runs the same editing tools, and every edit can be undone."
+                capabilities={["Video editing"]}
+                accent="openai"
+                hasKey={providerKeys?.hasOpenAiKey ?? false}
+                keyUrl="https://platform.openai.com/api-keys"
+                keyUrlLabel="Get API key"
+                disabled={providerKeys === null}
+                onReveal={() => revealKey("openai")}
+                onSave={(apiKey) => updateKeys({ openaiApiKey: apiKey })}
+                onClear={() => updateKeys({ openaiApiKey: null })}
+              />
+            ) : null}
             {filter === "all" || filter === "transcription" ? (
               <ApiKeyCard
                 title="Cohere"
@@ -167,7 +182,7 @@ export function AiConnectionDialog(props: {
               })()}
             />
           ) : null}
-          {error ? <p className="rounded-lg bg-rose-500/[0.1] px-3 py-2 text-xs text-rose-300">{error}</p> : null}
+          {error ? <p className="rounded-lg bg-white/[0.05] px-3 py-2 text-xs text-[#ff8a8a] shadow-[inset_0_0_0_1px_rgb(255_255_255_/_0.08)]">{error}</p> : null}
         </div>
       </section>
     </div>

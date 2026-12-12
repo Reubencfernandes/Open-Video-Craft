@@ -4,12 +4,38 @@
  * and running the export encode.
  */
 import { spawn } from "node:child_process";
+import { createKeyframeExpression } from "./keyframe-expression";
+import { appendOverlayFilters } from "./overlay-filters";
+import {
+  appendFrameCameraLayer,
+  appendStageFilters,
+  createWindowsExpression,
+  getFrameCameraPosition,
+  getScreenRect,
+  type TimelineCompositionLayout
+} from "./layout-filters";
 import { existsSync } from "node:fs";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import ffmpegStatic from "ffmpeg-static";
-import type { ExportResolution, ExportVideoFormat } from "../shared/types";
-import { loadFontMetrics, wrapTextToWidth } from "./font-metrics";
+import { createChapterMetadata } from "../shared/editor-domain/chapters";
+import type { Chapter } from "../shared/editor-domain/chapters";
+import type {
+  ExportFrameRate,
+  ExportQuality,
+  ExportResolution,
+  ExportShape,
+  ExportVideoFormat
+} from "../shared/types";
+import { loadFontMetrics, measureTextWidth, wrapTextToWidth } from "./font-metrics";
+import { writeShapeFrames } from "./shape-raster";
+import { writeClickFrames, type ClickStyle } from "./click-raster";
+import { getContrastTextColor, getShapeTextSize, shapeEntranceSeconds } from "../shared/editor-domain/shapes";
+import { duckAttackSeconds, duckReleaseSeconds } from "../shared/editor-domain/audio-cleanup";
+import type { ColorStages } from "../shared/editor-domain/color";
+import type { ShapeOverlay } from "../shared/editor-domain";
 import { resolveOverlayFont } from "./overlay-fonts";
 import {
   calculateExportPercent,
@@ -35,6 +61,9 @@ export interface ExportVideoJob {
   subtitlePath?: string | null;
   /** Timeline text overlays, already rebased to output time. */
   textOverlays?: TimelineCompositionTextOverlay[];
+  frameRate?: ExportFrameRate;
+  quality?: ExportQuality;
+  shape?: ExportShape;
 }
 
 export interface TimelineCompositionVideoSegment {
@@ -46,6 +75,24 @@ export interface TimelineCompositionVideoSegment {
   sourceStart: number;
   volume: number;
   hasAudio: boolean;
+  treatment?: TimelineCompositionAudioTreatment;
+  /** Colour and looks for this clip's picture. */
+  color?: TimelineCompositionColor;
+}
+
+export interface TimelineCompositionColor {
+  stages: ColorStages;
+  lutPath?: string | null;
+}
+
+/** What the export does to one clip's sound (Clean up audio). */
+export interface TimelineCompositionAudioTreatment {
+  /** FFmpeg afftdn: how much to take off, and the file's noise floor, in dB. */
+  denoise?: { reduction: number; floor: number };
+  /** Levels just this clip to this many LUFS. */
+  level?: number;
+  /** Background music: drops while someone talks (job.ducking). */
+  duck?: boolean;
 }
 
 export interface TimelineCompositionTransition {
@@ -72,6 +119,17 @@ export interface TimelineCompositionSpeedEffect {
   rate: 1 | 2 | 3 | 4 | 5;
 }
 
+/**
+ * A recorded click, in timeline seconds, at a point in percent of the screen
+ * video. pictureAspect places it through the letterboxing, as hidden areas are.
+ */
+export interface TimelineCompositionClick {
+  time: number;
+  x: number;
+  y: number;
+  pictureAspect: number | null;
+}
+
 export interface TimelineCompositionTextOverlay {
   start: number;
   end: number;
@@ -84,7 +142,18 @@ export interface TimelineCompositionTextOverlay {
   opacity?: number;
   weight: 400 | 600 | 700 | 800;
   animation: "none" | "fade" | "pop" | "slide-up";
+  /** Off for text drawn on a shape (step numbers, callouts). */
+  shadow?: boolean;
+  /** Off keeps the text on one line, as a callout shows it. */
+  wrap?: boolean;
+  /** Keyframes on the output clock: x/y move the centre, scale the size, opacity fades. */
+  motion?: import("./keyframe-expression").TextMotion;
+  /** Entrance length; by default up to 0.4 s, less for very short overlays. */
+  ramp?: number;
 }
+
+/** A shape, already retimed to the output, with its step number. */
+export type TimelineCompositionShape = ShapeOverlay & { stepNumber?: number };
 
 export interface TimelineCompositionAudioSegment {
   path: string;
@@ -92,6 +161,7 @@ export interface TimelineCompositionAudioSegment {
   end: number;
   sourceStart: number;
   volume: number;
+  treatment?: TimelineCompositionAudioTreatment;
 }
 
 export interface TimelineCompositionJob {
@@ -103,10 +173,100 @@ export interface TimelineCompositionJob {
   trimStart: number;
   trimEnd: number | null;
   subtitlePath?: string | null;
+  /** Subtitle files muxed in as switchable tracks (mov_text in MP4 / MOV, WebVTT in WebM). */
+  subtitleTracks?: Array<{ path: string; language: string; title: string }>;
   transitions?: TimelineCompositionTransition[];
   zoomEffects?: TimelineCompositionZoomEffect[];
   speedEffects?: TimelineCompositionSpeedEffect[];
+  /** Levels the finished mix to this many LUFS. */
+  loudnessTarget?: number | null;
+  /** Music clips with treatment.duck drop by `amount` dB over these timeline ranges. */
+  ducking?: { amount: number; ranges: Array<{ start: number; end: number }> } | null;
+  shapes?: TimelineCompositionShape[];
+  /**
+   * For a 9:16, 1:1 or 4:5 frame: fill it with a window of the 16:9 picture
+   * (`window` is its share of the width) whose left edge moves between points
+   * (share of the width, output seconds), gliding over `smoothing` seconds.
+   * Without it a narrower frame shows the whole picture over a blurred fill.
+   */
+  framing?: { window: number; points: Array<{ time: number; value: number }>; smoothing: number } | null;
+  /** Recorded clicks, drawn before zoom and speed so the effect moves with the picture. */
+  clicks?: { style: ClickStyle; items: TimelineCompositionClick[] } | null;
+  /** Clips on Video 2 and above, back to front, on the output clock. */
+  overlays?: import("./overlay-filters").TimelineCompositionOverlay[];
+  /** Background, screen frame and camera, as the preview lays them out. */
+  layout?: TimelineCompositionLayout | null;
   textOverlays?: TimelineCompositionTextOverlay[];
+  frameRate?: ExportFrameRate;
+  quality?: ExportQuality;
+  shape?: ExportShape;
+  /** Chapters in output time, written into MP4, MOV and WebM files. */
+  chapters?: Chapter[];
+  /** An image pinned to a corner of the finished frame. */
+  watermark?: TimelineCompositionWatermark;
+  /** A name card in the lower-left corner, in output time. */
+  lowerThird?: TimelineCompositionLowerThird;
+  /** Hidden areas in timeline time, boxes in percent of the clip's picture. */
+  redactions?: TimelineCompositionRedaction[];
+}
+
+export interface TimelineCompositionRedaction {
+  start: number;
+  end: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  style: "blur" | "pixelate" | "solid";
+  strength: number;
+  /** Box corner over time: timeline seconds, percent of the picture. */
+  track?: Array<{ time: number; x: number; y: number }> | null;
+  /** Width / height of the clip's picture, which is letterboxed into the frame. */
+  pictureAspect?: number | null;
+}
+
+/** Puts a percent box into frame pixels, through the clip's letterboxing. */
+export function placeRedaction(
+  redaction: TimelineCompositionRedaction,
+  frameWidth: number,
+  frameHeight: number
+): TimelineCompositionRedaction {
+  const aspect = redaction.pictureAspect && redaction.pictureAspect > 0 ? redaction.pictureAspect : frameWidth / frameHeight;
+  const pictureWidth = Math.min(frameWidth, frameHeight * aspect);
+  const pictureHeight = pictureWidth / aspect;
+  const left = (frameWidth - pictureWidth) / 2;
+  const top = (frameHeight - pictureHeight) / 2;
+  const toX = (value: number) => left + value / 100 * pictureWidth;
+  const toY = (value: number) => top + value / 100 * pictureHeight;
+  return {
+    ...redaction,
+    x: toX(redaction.x),
+    y: toY(redaction.y),
+    width: redaction.width / 100 * pictureWidth,
+    height: redaction.height / 100 * pictureHeight,
+    track: redaction.track?.map((key) => ({ time: key.time, x: toX(key.x), y: toY(key.y) })) ?? null
+  };
+}
+
+export interface TimelineCompositionLowerThird {
+  start: number;
+  end: number;
+  name: string;
+  role: string;
+  color: string;
+  fontFamily?: "sans" | "rounded" | "serif" | "mono";
+}
+
+export interface TimelineCompositionWatermark {
+  path: string;
+  corner: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  opacity: number;
+  size: number;
+}
+
+/** Formats whose containers carry chapters. */
+export function formatSupportsChapters(format: ExportVideoFormat): boolean {
+  return format === "mp4" || format === "mov" || format === "webm";
 }
 
 type CompositionPiece = {
@@ -245,22 +405,28 @@ export async function exportVideo(
     args.push("-t", formatFfmpegNumber(outputDuration));
   }
 
+  const audioOnly = job.format === "mp3";
   const sourceSize = job.textOverlays?.length && job.resolution === "source"
     ? await probeMediaSize(job.videoPath)
     : null;
-  const videoFilter = createVideoFilter(
+  const videoFilter = audioOnly ? "" : createVideoFilter(
     job.resolution,
     job.subtitlePath,
     job.textOverlays,
-    sourceSize
+    sourceSize,
+    { format: job.format, shape: job.shape, frameRate: job.frameRate }
   );
   const sourceHasAudio = job.preserveSourceAudio && await mediaHasAudio(job.videoPath);
-  const audioInputs = [
+  const audioInputs = job.format === "gif" ? [] : [
     ...(sourceHasAudio
       ? [{ inputIndex: 0, volume: job.sourceAudioVolume }]
       : []),
     ...job.audioTracks.map((track, index) => ({ inputIndex: index + 1, volume: track.volume }))
   ];
+  if (audioOnly && audioInputs.length === 0) {
+    throw new Error("This video has no sound to export as audio.");
+  }
+  const videoMap = audioOnly ? [] : ["-map", "0:v:0"];
 
   if (audioInputs.length > 1) {
     const audioFilters = audioInputs
@@ -272,16 +438,14 @@ export async function exportVideo(
     args.push(
       "-filter_complex",
       `${audioFilters};${mixInputs}amix=inputs=${audioInputs.length}:duration=longest:dropout_transition=0:normalize=0[aout]`,
-      "-map",
-      "0:v:0",
+      ...videoMap,
       "-map",
       "[aout]"
     );
   } else if (audioInputs.length === 1) {
     const input = audioInputs[0];
     args.push(
-      "-map",
-      "0:v:0",
+      ...videoMap,
       "-map",
       `${input.inputIndex}:a${input.inputIndex === 0 ? "?" : ":0"}`,
       "-af",
@@ -296,7 +460,11 @@ export async function exportVideo(
     args.push("-vf", videoFilter);
   }
 
-  args.push(...await createCodecArgs(job.format), job.outputPath);
+  const frame = getOutputDimensions(job.resolution, job.format, job.shape);
+  args.push(
+    ...await createCodecArgs(job.format, job.quality, frame, getOutputFrameRate(job.format, job.frameRate)),
+    job.outputPath
+  );
   await runProcess(resolveFfmpegPath(), args, {
     ...control,
     durationSeconds
@@ -314,7 +482,21 @@ export async function exportTimelineComposition(
   const videoSegments = [...job.videoSegments].sort((a, b) => a.start - b.start);
   if (videoSegments.length === 0) throw new Error("The timeline has no video clips to export.");
   const timelineEnd = videoSegments.reduce((max, item) => Math.max(max, item.end), 0);
-  const [width, height] = getResolutionDimensions(job.resolution) ?? [1920, 1080];
+  const frame = getOutputDimensions(job.resolution, job.format, job.shape) ?? [1920, 1080];
+  // The edit is composed as a 16:9 picture as wide as the frame, then placed
+  // in the frame. For a 16:9 export the two are the same size. A cropping
+  // shape composes it as tall as the frame instead (up to 1080 high) and
+  // takes a window from it.
+  const framing = job.framing && frame[0] * 9 < frame[1] * 16 ? job.framing : null;
+  const [stageWidth, stageHeight] = framing ? getCropContentDimensions(frame) : getContentDimensions(frame);
+  const fps = getOutputFrameRate(job.format, job.frameRate);
+  const audioOnly = job.format === "mp3";
+  // With a layout, the main clips are composed at the screen frame's size and
+  // laid on the background afterwards; text, shapes and Video 2 sit on the
+  // whole frame (the stage).
+  const layout = audioOnly ? null : job.layout ?? null;
+  const screenRect = layout ? getScreenRect(layout.screen, stageWidth, stageHeight) : null;
+  const [width, height] = screenRect ? [screenRect.width, screenRect.height] : [stageWidth, stageHeight];
   const args: string[] = ["-y"];
   const pieces: CompositionPiece[] = [];
   let inputIndex = 0;
@@ -322,7 +504,7 @@ export async function exportTimelineComposition(
   for (const segment of videoSegments) {
     if (segment.start > cursor + 0.01) {
       const duration = segment.start - cursor;
-      args.push("-f", "lavfi", "-t", formatFfmpegNumber(duration), "-i", `color=c=black:s=${width}x${height}:r=30`);
+      args.push("-f", "lavfi", "-t", formatFfmpegNumber(duration), "-i", `color=c=black:s=${width}x${height}:r=${fps}`);
       pieces.push({ inputIndex: inputIndex++, duration, gap: true });
     }
     const duration = segment.end - segment.start;
@@ -337,7 +519,7 @@ export async function exportTimelineComposition(
   }
   if (cursor < timelineEnd) {
     const duration = timelineEnd - cursor;
-    args.push("-f", "lavfi", "-t", formatFfmpegNumber(duration), "-i", `color=c=black:s=${width}x${height}:r=30`);
+    args.push("-f", "lavfi", "-t", formatFfmpegNumber(duration), "-i", `color=c=black:s=${width}x${height}:r=${fps}`);
     pieces.push({ inputIndex: inputIndex++, duration, gap: true });
   }
 
@@ -349,6 +531,7 @@ export async function exportTimelineComposition(
     volume: number;
     fadeIn: number;
     fadeOut: number;
+    treatment?: TimelineCompositionAudioTreatment;
   }> = [];
   for (let pieceIndex = 0; pieceIndex < pieces.length; pieceIndex += 1) {
     const piece = pieces[pieceIndex];
@@ -359,7 +542,8 @@ export async function exportTimelineComposition(
         duration: piece.duration,
         volume: piece.segment.volume,
         fadeIn: (getTransitionBetween(pieces[pieceIndex - 1], piece, transitions)?.duration ?? 0) / 2,
-        fadeOut: (getTransitionBetween(piece, pieces[pieceIndex + 1], transitions)?.duration ?? 0) / 2
+        fadeOut: (getTransitionBetween(piece, pieces[pieceIndex + 1], transitions)?.duration ?? 0) / 2,
+        treatment: piece.segment.treatment
       });
     }
   }
@@ -367,64 +551,185 @@ export async function exportTimelineComposition(
     const duration = segment.end - segment.start;
     if (segment.sourceStart > 0) args.push("-ss", formatFfmpegNumber(segment.sourceStart));
     args.push("-t", formatFfmpegNumber(duration), "-i", segment.path);
-    audioInputs.push({ inputIndex: inputIndex++, start: segment.start, duration, volume: segment.volume, fadeIn: 0, fadeOut: 0 });
+    audioInputs.push({ inputIndex: inputIndex++, start: segment.start, duration, volume: segment.volume, fadeIn: 0, fadeOut: 0, treatment: segment.treatment });
   }
 
   const filters: string[] = [];
-  appendTransitionVideoFilters(filters, pieces, transitions, width, height);
+  let shapeDirectory: string | null = null;
   const trimEnd = job.trimEnd && job.trimEnd > job.trimStart ? job.trimEnd : timelineEnd;
   const sourceDuration = Math.max(0.1, trimEnd - job.trimStart);
   const speedRegions = createSpeedRegions(job.speedEffects ?? [], job.trimStart, trimEnd);
-  const zoomEffects = clipZoomEffects(job.zoomEffects ?? [], job.trimStart, trimEnd);
-  const subtitleFilter = job.subtitlePath ? `,subtitles='${escapeFilterPath(job.subtitlePath)}'` : "";
-  filters.push(`[vcat]trim=start=${formatFfmpegNumber(job.trimStart)}:end=${formatFfmpegNumber(trimEnd)},setpts=PTS-STARTPTS[vtrim]`);
-  let videoLabel = "vtrim";
-  if (zoomEffects.length > 0) {
-    appendZoomVideoFilter(filters, videoLabel, "vzoom", zoomEffects, width, height);
-    videoLabel = "vzoom";
+  // An audio-only export never touches the picture: FFmpeg skips decoding the
+  // video streams nothing in the graph reads.
+  if (!audioOnly) {
+    appendTransitionVideoFilters(filters, pieces, transitions, width, height, fps, layout?.screen.fit ?? "contain");
+    const zoomEffects = clipZoomEffects(job.zoomEffects ?? [], job.trimStart, trimEnd);
+    let timelineVideo = "vcat";
+    if (job.redactions?.length) {
+      appendRedactionFilters(filters, timelineVideo, "vhidden", job.redactions.map((redaction) => placeRedaction(redaction, width, height)), height);
+      timelineVideo = "vhidden";
+    }
+    if (job.clicks?.items.length) {
+      shapeDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "ovc-shapes-"));
+      timelineVideo = await appendClickFilters(filters, args, timelineVideo, job.clicks.style, job.clicks.items, width, height, fps, shapeDirectory, () => inputIndex++);
+    }
+    filters.push(`[${timelineVideo}]trim=start=${formatFfmpegNumber(job.trimStart)}:end=${formatFfmpegNumber(trimEnd)},setpts=PTS-STARTPTS[vtrim]`);
+    let videoLabel = "vtrim";
+    // With a layout the zoom enlarges the framed screen over the stage, as
+    // the preview does; without one it zooms the whole picture.
+    if (zoomEffects.length > 0 && !layout) {
+      appendZoomVideoFilter(filters, videoLabel, "vzoom", zoomEffects, width, height);
+      videoLabel = "vzoom";
+    }
+    let frameCamera: { label: string; x: number; y: number; enable: string } | null = null;
+    if (layout) {
+      shapeDirectory ??= await fs.mkdtemp(path.join(os.tmpdir(), "ovc-shapes-"));
+      const zoom = zoomEffects.length > 0
+        ? (input: string, output: string, origin: { x: (expression: string) => string; y: (expression: string) => string }) =>
+          appendZoomVideoFilter(filters, input, output, zoomEffects, stageWidth, stageHeight, origin)
+        : undefined;
+      videoLabel = await appendStageFilters(filters, args, videoLabel, layout, stageWidth, stageHeight, fps, sourceDuration, shapeDirectory, () => inputIndex++, zoom);
+      const camera = layout.camera;
+      if (camera?.placement.on === "frame") {
+        const cameraLayer = await appendFrameCameraLayer(filters, args, camera, frame, fps, sourceDuration, shapeDirectory, () => inputIndex++);
+        if (cameraLayer) {
+          let label = cameraLayer;
+          if (speedRegions.some((region) => region.rate !== 1)) {
+            appendSpeedVideoFilters(filters, cameraLayer, "fcamspeed", speedRegions, "fcspeed");
+            label = "fcamspeed";
+          }
+          frameCamera = { label, ...getFrameCameraPosition(camera.placement.region, frame), enable: createWindowsExpression(camera.outputWindows) };
+        }
+      }
+    }
+    if (speedRegions.some((region) => region.rate !== 1)) {
+      appendSpeedVideoFilters(filters, videoLabel, "vspeed", speedRegions);
+      videoLabel = "vspeed";
+    }
+    if (job.overlays?.length) {
+      shapeDirectory ??= await fs.mkdtemp(path.join(os.tmpdir(), "ovc-shapes-"));
+      videoLabel = await appendOverlayFilters(filters, args, videoLabel, job.overlays, stageWidth, stageHeight, fps, shapeDirectory, () => inputIndex++);
+    }
+    if (job.shapes?.length) {
+      shapeDirectory ??= await fs.mkdtemp(path.join(os.tmpdir(), "ovc-shapes-"));
+      videoLabel = await appendShapeFilters(filters, args, videoLabel, job.shapes, stageWidth, stageHeight, fps, shapeDirectory, () => inputIndex++);
+    }
+    if (job.textOverlays?.length) {
+      appendTextOverlayFilters(filters, videoLabel, "vtext", job.textOverlays, stageWidth, stageHeight);
+      videoLabel = "vtext";
+    }
+    let watermarkLabel: string | null = null;
+    if (job.watermark) {
+      // One still frame; overlay keeps showing it for the whole video.
+      args.push("-i", job.watermark.path);
+      const watermarkInput = inputIndex++;
+      filters.push(createWatermarkSourceFilter(watermarkInput, job.watermark, frame[0], "wmimg"));
+      watermarkLabel = "wmimg";
+    }
+    const finishing = createFinishingFilters({
+      content: [stageWidth, stageHeight],
+      frame,
+      framing: framing ? createFramingCrop(framing, stageWidth, stageHeight) : null,
+      frameCamera,
+      subtitlePath: job.subtitlePath,
+      fps,
+      gif: job.format === "gif",
+      watermark: watermarkLabel && job.watermark
+        ? { label: watermarkLabel, corner: job.watermark.corner, margin: getWatermarkMargin(frame[0]) }
+        : null,
+      lowerThird: job.lowerThird ?? null
+    });
+    filters.push(`[${videoLabel}]${finishing.length > 0 ? finishing.join(",") : "null"}[vout]`);
   }
-  if (speedRegions.some((region) => region.rate !== 1)) {
-    appendSpeedVideoFilters(filters, videoLabel, "vspeed", speedRegions);
-    videoLabel = "vspeed";
-  }
-  if (job.textOverlays?.length) {
-    appendTextOverlayFilters(filters, videoLabel, "vtext", job.textOverlays, width, height);
-    videoLabel = "vtext";
-  }
-  filters.push(`[${videoLabel}]null${subtitleFilter}[vout]`);
+  // A GIF has no sound, so its audio is never mixed.
+  const withAudio = job.format !== "gif";
 
   const audioLabels: string[] = [];
-  audioInputs.forEach((input, index) => {
+  if (withAudio) audioInputs.forEach((input, index) => {
     const delay = Math.max(0, Math.round(input.start * 1000));
     const label = `a${index}`;
-    const fadeIn = input.fadeIn > 0 ? `,afade=t=in:st=0:d=${formatFfmpegNumber(input.fadeIn)}` : "";
-    const fadeOut = input.fadeOut > 0
-      ? `,afade=t=out:st=${formatFfmpegNumber(Math.max(0, input.duration - input.fadeOut))}:d=${formatFfmpegNumber(input.fadeOut)}`
+    // Every clip edge gets at least a few milliseconds of fade so cuts, such
+    // as the ones Clean up makes between words, never click.
+    const edge = getDeclickFadeSeconds(input.duration);
+    const fadeInSeconds = Math.max(input.fadeIn, edge);
+    const fadeOutSeconds = Math.max(input.fadeOut, edge);
+    const fadeIn = fadeInSeconds > 0 ? `,afade=t=in:st=0:d=${formatFfmpegNumber(fadeInSeconds)}` : "";
+    const fadeOut = fadeOutSeconds > 0
+      ? `,afade=t=out:st=${formatFfmpegNumber(Math.max(0, input.duration - fadeOutSeconds))}:d=${formatFfmpegNumber(fadeOutSeconds)}`
       : "";
-    filters.push(`[${input.inputIndex}:a:0]atrim=duration=${formatFfmpegNumber(input.duration)},asetpts=PTS-STARTPTS,volume=${formatFfmpegNumber(clampVolume(input.volume))}${fadeIn}${fadeOut},adelay=${delay}:all=1[${label}]`);
+    const cleanup = createAudioCleanupFilters(input.treatment);
+    const duck = input.treatment?.duck && job.ducking
+      ? createDuckFilter(job.ducking.ranges, job.ducking.amount, input.start, input.start + input.duration)
+      : "";
+    filters.push(`[${input.inputIndex}:a:0]atrim=duration=${formatFfmpegNumber(input.duration)},asetpts=PTS-STARTPTS${cleanup},volume=${formatFfmpegNumber(clampVolume(input.volume))}${fadeIn}${fadeOut},adelay=${delay}:all=1${duck}[${label}]`);
     audioLabels.push(`[${label}]`);
   });
   if (audioLabels.length > 0) {
     filters.push(`${audioLabels.join("")}amix=inputs=${audioLabels.length}:duration=longest:dropout_transition=0:normalize=0[amix]`);
     filters.push(`[amix]atrim=start=${formatFfmpegNumber(job.trimStart)}:end=${formatFfmpegNumber(trimEnd)},asetpts=PTS-STARTPTS[atrim]`);
+    const levelled = job.loudnessTarget != null;
+    const mixed = levelled ? "amixed" : "aout";
     if (speedRegions.some((region) => region.rate !== 1)) {
-      appendSpeedAudioFilters(filters, "atrim", "aout", speedRegions);
+      appendSpeedAudioFilters(filters, "atrim", mixed, speedRegions);
     } else {
-      filters.push("[atrim]anull[aout]");
+      filters.push(`[atrim]anull[${mixed}]`);
+    }
+    if (levelled) {
+      // loudnorm works at 192 kHz; bring it back to a normal rate.
+      filters.push(`[amixed]loudnorm=I=${formatFfmpegNumber(job.loudnessTarget!)}:TP=-1.5:LRA=11,aresample=48000[aout]`);
     }
   }
 
-  args.push("-filter_complex", filters.join(";"), "-map", "[vout]");
+  if (audioOnly && audioLabels.length === 0) {
+    throw new Error("This video has no sound to export as audio.");
+  }
+  // Chapters come from an FFMETADATA file read as one more input.
+  let chapterFile: string | null = null;
+  let chapterInput = -1;
+  if (job.chapters?.length && formatSupportsChapters(job.format)) {
+    chapterFile = path.join(os.tmpdir(), `ovc-chapters-${randomUUID()}.txt`);
+    await fs.writeFile(chapterFile, createChapterMetadata(job.chapters), "utf8");
+    chapterInput = inputIndex++;
+    args.push("-f", "ffmetadata", "-i", chapterFile);
+  }
+  const tracks = !audioOnly && job.format !== "gif" ? job.subtitleTracks ?? [] : [];
+  const trackInputs = tracks.map((track) => {
+    args.push("-i", track.path);
+    return inputIndex++;
+  });
+  args.push("-filter_complex", filters.join(";"));
+  if (!audioOnly) args.push("-map", "[vout]");
   if (audioLabels.length > 0) args.push("-map", "[aout]"); else args.push("-an");
+  if (chapterInput >= 0) args.push("-map_chapters", String(chapterInput));
+  trackInputs.forEach((input) => args.push("-map", `${input}:s:0`));
+  if (tracks.length > 0) {
+    args.push("-c:s", job.format === "webm" ? "webvtt" : "mov_text");
+    tracks.forEach((track, index) => args.push(
+      `-metadata:s:s:${index}`, `language=${track.language}`,
+      `-metadata:s:s:${index}`, `title=${track.title}`
+    ));
+    // The first track shows by default.
+    args.push("-disposition:s:0", "default");
+  }
   const outputDuration = speedRegions.reduce(
     (total, region) => total + (region.end - region.start) / region.rate,
     0
   ) || sourceDuration;
-  args.push(...await createCodecArgs(job.format), "-t", formatFfmpegNumber(Math.max(0.1, outputDuration)), job.outputPath);
-  await runProcess(resolveFfmpegPath(), args, {
-    ...control,
-    durationSeconds: outputDuration
-  });
+  args.push(
+    ...await createCodecArgs(job.format, job.quality, frame, fps),
+    "-t",
+    formatFfmpegNumber(Math.max(0.1, outputDuration)),
+    job.outputPath
+  );
+  try {
+    await runProcess(resolveFfmpegPath(), args, {
+      ...control,
+      durationSeconds: outputDuration
+    });
+  } finally {
+    if (chapterFile) await fs.rm(chapterFile, { force: true }).catch(() => undefined);
+    if (shapeDirectory) await fs.rm(shapeDirectory, { recursive: true, force: true }).catch(() => undefined);
+  }
   return (await fs.stat(job.outputPath)).size;
 }
 
@@ -477,15 +782,23 @@ function appendZoomVideoFilter(
   outputLabel: string,
   effects: RelativeZoomEffect[],
   width: number,
-  height: number
+  height: number,
+  /** Moves the zoom's centre (percent of the screen) onto a larger picture, in percent of that picture. */
+  origin?: { x: (expression: string) => string; y: (expression: string) => string }
 ): void {
   const strengthTerms = effects.map(createZoomStrengthExpression);
   const scale = `1${effects.map((effect, index) => `+(${strengthTerms[index]})*${formatFfmpegNumber(effect.scale - 1)}`).join("")}`;
-  const originX = `50${effects.map((effect, index) => `+(${strengthTerms[index]})*${formatFfmpegNumber(effect.targetX - 50)}`).join("")}`;
-  const originY = `50${effects.map((effect, index) => `+(${strengthTerms[index]})*${formatFfmpegNumber(effect.targetY - 50)}`).join("")}`;
+  const screenX = `50${effects.map((effect, index) => `+(${strengthTerms[index]})*${formatFfmpegNumber(effect.targetX - 50)}`).join("")}`;
+  const screenY = `50${effects.map((effect, index) => `+(${strengthTerms[index]})*${formatFfmpegNumber(effect.targetY - 50)}`).join("")}`;
+  const originX = origin ? origin.x(screenX) : screenX;
+  const originY = origin ? origin.y(screenY) : screenY;
+  const scaledWidth = `trunc(${width}*(${scale})/2)*2`;
+  const scaledHeight = `trunc(${height}*(${scale})/2)*2`;
+  // crop's in_w / in_h keep the size of the first frame, before any zoom, so
+  // the offset comes from the same expression as the scaled size.
   filters.push(
-    `[${inputLabel}]scale=w='trunc(${width}*(${scale})/2)*2':h='trunc(${height}*(${scale})/2)*2':eval=frame,` +
-    `crop=${width}:${height}:x='(in_w-out_w)*((${originX})/100)':y='(in_h-out_h)*((${originY})/100)'[${outputLabel}]`
+    `[${inputLabel}]scale=w='${scaledWidth}':h='${scaledHeight}':eval=frame,` +
+    `crop=${width}:${height}:x='(${scaledWidth}-${width})*((${originX})/100)':y='(${scaledHeight}-${height})*((${originY})/100)'[${outputLabel}]`
   );
 }
 
@@ -519,12 +832,13 @@ function appendSpeedVideoFilters(
   filters: string[],
   inputLabel: string,
   outputLabel: string,
-  regions: RelativeSpeedRegion[]
+  regions: RelativeSpeedRegion[],
+  prefix = "vspeed"
 ): void {
-  const sources = regions.map((_region, index) => `vspeed${index}src`);
+  const sources = regions.map((_region, index) => `${prefix}${index}src`);
   filters.push(`[${inputLabel}]split=${regions.length}${sources.map((label) => `[${label}]`).join("")}`);
   const outputs = regions.map((region, index) => {
-    const output = `vspeed${index}`;
+    const output = `${prefix}${index}`;
     filters.push(
       `[${sources[index]}]trim=start=${formatFfmpegNumber(region.start)}:end=${formatFfmpegNumber(region.end)},` +
       `setpts=(PTS-STARTPTS)/${formatFfmpegNumber(region.rate)}[${output}]`
@@ -565,31 +879,41 @@ export function createTextOverlayDrawtext(
 ): string {
   const start = formatFfmpegNumber(overlay.start);
   const end = formatFfmpegNumber(overlay.end);
-  const ramp = formatFfmpegNumber(Math.min(0.4, Math.max(0.08, (overlay.end - overlay.start) / 2)));
+  const ramp = formatFfmpegNumber(overlay.ramp ?? Math.min(0.4, Math.max(0.08, (overlay.end - overlay.start) / 2)));
   const progress = `clip((t-${start})/${ramp},0,1)`;
   const baseFontSize = Math.max(12, Math.round(overlay.size * height / 1080));
+  const motion = overlay.motion ?? {};
+  const scale = motion.scale?.length ? `(${createKeyframeExpression(motion.scale)})` : null;
   const fontSize = overlay.animation === "pop"
-    ? `'${baseFontSize}*(0.72+0.28*${progress})'`
-    : String(baseFontSize);
-  const x = `${formatFfmpegNumber(overlay.x / 100)}*w-text_w/2`;
-  const baseY = `${formatFfmpegNumber(overlay.y / 100)}*h-text_h/2`;
+    ? `'${baseFontSize}*(0.72+0.28*${progress})${scale ? `*${scale}` : ""}'`
+    : scale ? `'max(1,${baseFontSize}*${scale})'` : String(baseFontSize);
+  const centreX = motion.x?.length ? `(${createKeyframeExpression(motion.x)})/100` : formatFfmpegNumber(overlay.x / 100);
+  const centreY = motion.y?.length ? `(${createKeyframeExpression(motion.y)})/100` : formatFfmpegNumber(overlay.y / 100);
+  const x = `${centreX}*w-text_w/2`;
+  const baseY = `${centreY}*h-text_h/2`;
   const y = overlay.animation === "slide-up"
     ? `${baseY}+(1-${progress})*${formatFfmpegNumber(height * 0.04)}`
     : baseY;
-  const opacity = formatFfmpegNumber(Math.max(0, Math.min(100, overlay.opacity ?? 100)) / 100);
-  const alpha = overlay.animation === "none" ? opacity : `'${opacity}*${progress}'`;
+  const baseOpacity = formatFfmpegNumber(Math.max(0, Math.min(100, overlay.opacity ?? 100)) / 100);
+  const opacity = motion.opacity?.length ? `${baseOpacity}*clip(${createKeyframeExpression(motion.opacity)},0,1)` : baseOpacity;
+  const alpha = overlay.animation === "none"
+    ? (motion.opacity?.length ? `'${opacity}'` : opacity)
+    : `'${opacity}*${progress}'`;
   // Mirrors the preview's `text-shadow: 0 2px 10px rgb(0 0 0 / 0.9)`. drawtext
   // has no blur, so the offset is scaled with the frame and the colour carries
   // the softness. Without it, light text on light footage is unreadable in the
   // export while looking fine in the editor.
   const shadowOffset = Math.max(1, Math.round(height * 2 / 1080));
   const font = resolveOverlayFont(overlay);
-  const layout = layOutOverlayText(overlay, font.filePath, baseFontSize, width);
+  const layout = overlay.wrap === false
+    ? { text: overlay.text, lineSpacing: 0 }
+    : layOutOverlayText(overlay, font.filePath, baseFontSize, width);
+  const shadow = overlay.shadow === false ? "" : `shadowx=0:shadowy=${shadowOffset}:shadowcolor=black@0.9:`;
   return (
     `drawtext=text='${escapeDrawtextText(layout.text)}':` +
     `${font.argument}:` +
     `fontcolor=0x${overlay.color.slice(1)}:fontsize=${fontSize}:x='${x}':y='${y}':` +
-    `alpha=${alpha}:shadowx=0:shadowy=${shadowOffset}:shadowcolor=black@0.9:` +
+    `alpha=${alpha}:${shadow}` +
     `text_align=C:line_spacing=${layout.lineSpacing}:` +
     `enable='between(t,${start},${end})'`
   );
@@ -641,6 +965,121 @@ function resolveOverlayWrapWidth(x: number, width: number): number {
   return width * Math.min(0.9, availableRatio);
 }
 
+/** Most clicks drawn in one export; a long, click-heavy video keeps the first ones. */
+export const maxExportClicks = 400;
+
+/** A click's centre in frame pixels, through the letterboxing of its picture. */
+export function placeClick(click: TimelineCompositionClick, frameWidth: number, frameHeight: number): { x: number; y: number } {
+  const aspect = click.pictureAspect && click.pictureAspect > 0 ? click.pictureAspect : frameWidth / frameHeight;
+  const pictureWidth = Math.min(frameWidth, frameHeight * aspect);
+  const pictureHeight = pictureWidth / aspect;
+  return {
+    x: (frameWidth - pictureWidth) / 2 + click.x / 100 * pictureWidth,
+    y: (frameHeight - pictureHeight) / 2 + click.y / 100 * pictureHeight
+  };
+}
+
+/**
+ * The click effect at every click: one short PNG sequence, split once per
+ * click and shifted to its time. Runs on the timeline picture before zoom and
+ * speed, so a zoomed click's ripple grows with the picture.
+ */
+async function appendClickFilters(
+  filters: string[],
+  args: string[],
+  inputLabel: string,
+  style: ClickStyle,
+  clicks: TimelineCompositionClick[],
+  width: number,
+  height: number,
+  fps: number,
+  directory: string,
+  nextInput: () => number
+): Promise<string> {
+  const items = [...clicks].sort((a, b) => a.time - b.time).slice(0, maxExportClicks);
+  const frames = await writeClickFrames(style, height, fps, directory);
+  args.push(...frames.input);
+  const input = nextInput();
+  const branches = items.map((_click, index) => `clk${index}`);
+  filters.push(`[${input}:v]format=rgba,split=${items.length}${branches.map((label) => `[${label}]`).join("")}`);
+  const length = frames.frames / fps;
+  let current = inputLabel;
+  for (const [index, click] of items.entries()) {
+    const point = placeClick(click, width, height);
+    const start = formatFfmpegNumber(click.time);
+    const end = formatFfmpegNumber(click.time + length);
+    const x = Math.round(point.x - frames.size / 2);
+    const y = Math.round(point.y - frames.size / 2);
+    filters.push(`[${branches[index]}]setpts=PTS-STARTPTS+${start}/TB[clks${index}]`);
+    const next = `vclick${index}`;
+    filters.push(`[${current}][clks${index}]overlay=x=${x}:y=${y}:eof_action=pass:enable='between(t,${start},${end})'[${next}]`);
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Arrows, boxes, highlights, steps, callouts and spotlights: each is a PNG (or
+ * a short PNG sequence for its entrance) overlaid from its start time, with
+ * step numbers and callout words drawn on top. Spotlights go first so they
+ * dim the picture but not the other shapes.
+ */
+async function appendShapeFilters(
+  filters: string[],
+  args: string[],
+  inputLabel: string,
+  shapes: TimelineCompositionShape[],
+  width: number,
+  height: number,
+  fps: number,
+  directory: string,
+  nextInput: () => number
+): Promise<string> {
+  const ordered = [...shapes].sort((a, b) =>
+    Number(b.kind === "spotlight") - Number(a.kind === "spotlight") || a.start - b.start);
+  let current = inputLabel;
+  for (const [index, shape] of ordered.entries()) {
+    const frames = await writeShapeFrames(shape, width, height, fps, directory, `shape${index}`);
+    args.push(...frames.input);
+    const input = nextInput();
+    const start = formatFfmpegNumber(shape.start);
+    const end = formatFfmpegNumber(shape.end);
+    filters.push(`[${input}:v]format=rgba,setpts=PTS-STARTPTS+${start}/TB[shp${index}]`);
+    const next = `vshape${index}`;
+    filters.push(`[${current}][shp${index}]overlay=x=${frames.left}:y=${frames.top}:eof_action=repeat:enable='between(t,${start},${end})'[${next}]`);
+    current = next;
+    const text = getShapeText(shape, width, height);
+    if (text) {
+      filters.push(`[${current}]${createTextOverlayDrawtext(text, height, width)}[${next}t]`);
+      current = `${next}t`;
+    }
+  }
+  return current;
+}
+
+/** The step number or callout words as a text overlay centred on the shape. */
+export function getShapeText(shape: TimelineCompositionShape, width: number, height: number): TimelineCompositionTextOverlay | null {
+  const words = shape.kind === "step" ? String(shape.stepNumber ?? 1) : shape.kind === "callout" ? (shape.text ?? "").trim() : "";
+  if (!words) return null;
+  const pixelWidth = shape.width / 100 * width;
+  const pixelHeight = shape.height / 100 * height;
+  return {
+    start: shape.start,
+    end: shape.end,
+    text: words,
+    x: shape.x + shape.width / 2,
+    y: shape.y + shape.height / 2,
+    // Text overlay sizes are pixels at 1080p.
+    size: getShapeTextSize(shape.kind, pixelWidth, pixelHeight) * 1080 / height,
+    color: shape.kind === "step" ? "#ffffff" : getContrastTextColor(shape.color),
+    weight: shape.kind === "step" ? 800 : 700,
+    animation: shape.animation === "pop" ? "pop" : shape.animation === "draw" ? "fade" : "none",
+    shadow: false,
+    wrap: false,
+    ramp: shapeEntranceSeconds
+  };
+}
+
 function appendTextOverlayFilters(
   filters: string[],
   inputLabel: string,
@@ -670,7 +1109,9 @@ function appendTransitionVideoFilters(
   pieces: CompositionPiece[],
   transitions: TimelineCompositionTransition[],
   width: number,
-  height: number
+  height: number,
+  fps = 30,
+  fit: "contain" | "cover" = "contain"
 ): void {
   const transitionAfter = new Map<number, TimelineCompositionTransition>();
   for (let index = 0; index < pieces.length - 1; index += 1) {
@@ -686,8 +1127,11 @@ function appendTransitionVideoFilters(
     const base = `v${index}base`;
     const branchNames = ["body", ...(incoming ? ["head"] : []), ...(outgoing ? ["tail"] : [])];
     filters.push(
-      `[${piece.inputIndex}:v:0]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
-      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[${base}]`
+      `[${piece.inputIndex}:v:0]setpts=PTS-STARTPTS,` +
+      (fit === "cover"
+        ? `scale=${width}:${height}:force_original_aspect_ratio=increase,${createColorFilters(piece.segment?.color)}crop=${width}:${height},`
+        : `scale=${width}:${height}:force_original_aspect_ratio=decrease,${createColorFilters(piece.segment?.color)}pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`) +
+      `setsar=1,fps=${fps},format=yuv420p[${base}]`
     );
     const sources = branchNames.map((name) => `v${index}${name}src`);
     if (sources.length === 1) filters.push(`[${base}]null[${sources[0]}]`);
@@ -819,9 +1263,13 @@ export function createVideoFilter(
   resolution: ExportResolution,
   subtitlePath?: string | null,
   textOverlays?: TimelineCompositionTextOverlay[] | null,
-  sourceSize?: { width: number; height: number } | null
+  sourceSize?: { width: number; height: number } | null,
+  options: { format?: ExportVideoFormat; shape?: ExportShape; frameRate?: ExportFrameRate } = {}
 ): string {
-  const dimensions = getResolutionDimensions(resolution);
+  const frame = getOutputDimensions(resolution, options.format ?? "mp4", options.shape);
+  // The picture is fitted to a 16:9 area as wide as the frame; a taller frame
+  // then holds it over a blurred fill (see createFinishingFilters).
+  const dimensions = frame ? getContentDimensions(frame) : null;
   const filters: string[] = [];
 
   if (dimensions) {
@@ -842,12 +1290,313 @@ export function createVideoFilter(
   for (const overlay of textOverlays ?? []) {
     filters.push(createTextOverlayDrawtext(overlay, overlayHeight, overlayWidth));
   }
-  // Subtitles last so burned-in captions stay above overlay text, matching the
-  // layering the timeline composition produces.
-  if (subtitlePath) {
-    filters.push(`subtitles='${escapeFilterPath(subtitlePath)}'`);
-  }
+  // Subtitles come after overlay text so burned-in captions stay above it,
+  // matching the layering the timeline composition produces.
+  filters.push(...createFinishingFilters({
+    content: dimensions,
+    frame,
+    subtitlePath,
+    fps: options.format === "gif" || options.frameRate
+      ? getOutputFrameRate(options.format ?? "mp4", options.frameRate)
+      : null,
+    gif: options.format === "gif"
+  }));
   return filters.join(",");
+}
+
+/** Frames per second an export renders at. A GIF is always 15. */
+/** A 12 ms fade, or a quarter of a very short clip, at each audio clip edge. */
+export function getDeclickFadeSeconds(duration: number): number {
+  return duration > 0 ? Math.min(0.012, duration / 4) : 0;
+}
+
+export function getOutputFrameRate(format: ExportVideoFormat, frameRate?: ExportFrameRate): number {
+  return format === "gif" ? 15 : frameRate ?? 30;
+}
+
+/**
+ * The finished frame size, or null to keep the source size. A GIF is 480 px
+ * on its long side whatever the resolution. 9:16 and 1:1 swap or square the
+ * 16:9 size, so "1080p" gives 1080×1920 and 1080×1080.
+ */
+export function getOutputDimensions(
+  resolution: ExportResolution,
+  format: ExportVideoFormat,
+  shape: ExportShape = "wide"
+): [number, number] | null {
+  if (format === "gif") {
+    return shape === "tall" ? [270, 480] : shape === "square" ? [480, 480] : shape === "portrait" ? [384, 480] : [480, 270];
+  }
+  const base = getResolutionDimensions(resolution) ?? (shape === "wide" ? null : [1920, 1080] as [number, number]);
+  if (!base) return null;
+  const [width, height] = base;
+  return shape === "tall"
+    ? [height, width]
+    : shape === "square"
+      ? [height, height]
+      : shape === "portrait" ? [height, evenDimension(height * 5 / 4)] : [width, height];
+}
+
+/** The 16:9 picture an edit is composed at for a given frame: the frame itself when it is 16:9. */
+export function getContentDimensions(frame: [number, number]): [number, number] {
+  const [width, height] = frame;
+  if (width * 9 === height * 16) return [width, height];
+  return [width, evenDimension(width * 9 / 16)];
+}
+
+/** The 16:9 picture a cropping shape takes its window from: as tall as the frame, at most 1080. */
+export function getCropContentDimensions(frame: [number, number]): [number, number] {
+  const height = evenDimension(Math.min(frame[1], 1080));
+  return [evenDimension(height * 16 / 9), height];
+}
+
+/**
+ * The crop for a cropping shape: a window of the picture whose left edge
+ * holds at each point and glides to the next over `smoothing` seconds,
+ * eased like the preview (canvas.ts interpolateFraming).
+ */
+export function createFramingCrop(
+  framing: { window: number; points: Array<{ time: number; value: number }>; smoothing: number },
+  contentWidth: number,
+  contentHeight: number
+): { width: number; height: number; x: string } {
+  const width = Math.min(contentWidth, evenDimension(contentWidth * framing.window));
+  const room = contentWidth - width;
+  const points = framing.points.length > 0 ? [...framing.points].sort((a, b) => a.time - b.time) : [{ time: 0, value: 0.5 }];
+  const px = (value: number) => formatFfmpegNumber(Math.min(room, Math.max(0, Math.round(value * contentWidth))));
+  let expression = px(points[points.length - 1].value);
+  for (let index = points.length - 1; index >= 1; index -= 1) {
+    const previous = points[index - 1];
+    const point = points[index];
+    const start = Math.max(previous.time, point.time - framing.smoothing);
+    const span = Math.max(0.001, point.time - start);
+    const progress = `min(1,max(0,(t-${formatFfmpegNumber(start)})/${formatFfmpegNumber(span)}))`;
+    const glide = `${px(previous.value)}+(${px(point.value)}-${px(previous.value)})*${progress}*${progress}*(3-2*${progress})`;
+    expression = `if(lt(t,${formatFfmpegNumber(start)}),${px(previous.value)},if(lt(t,${formatFfmpegNumber(point.time)}),${glide},${expression}))`;
+  }
+  if (points.length > 1 || points[0].time > 0) {
+    // Before the first point the crop waits there.
+    expression = `if(lt(t,${formatFfmpegNumber(points[0].time)}),${px(points[0].value)},${expression})`;
+  }
+  return { width, height: contentHeight, x: expression };
+}
+
+/**
+ * Chain items that finish a composed picture: place it in a differently
+ * shaped frame over a blurred, darkened fill of itself, burn subtitles in at
+ * the frame's size, fix the frame rate, and build a GIF palette. Items may
+ * hold `;` branches; the chain still has one input and one output.
+ */
+export function createFinishingFilters(input: {
+  content: [number, number] | null;
+  frame: [number, number] | null;
+  /** Fill the frame with this window of the picture instead of fitting it over a blurred fill. */
+  framing?: { width: number; height: number; x: string } | null;
+  subtitlePath?: string | null;
+  fps?: number | null;
+  gif?: boolean;
+  /** A prepared image stream to pin in a corner of the final frame. */
+  watermark?: { label: string; corner: TimelineCompositionWatermark["corner"]; margin: number } | null;
+  /** The camera band or bubble of a tall, square or portrait frame, on while `enable` holds. */
+  frameCamera?: { label: string; x: number; y: number; enable: string } | null;
+  lowerThird?: TimelineCompositionLowerThird | null;
+}): string[] {
+  const items: string[] = [];
+  const { content, frame } = input;
+  if (content && frame && input.framing) {
+    const { width, height, x } = input.framing;
+    items.push(`crop=${width}:${height}:x='${x}':y=0`, `scale=${frame[0]}:${frame[1]}`, "setsar=1");
+  } else if (content && frame && (content[0] !== frame[0] || content[1] !== frame[1])) {
+    const [width, height] = frame;
+    const radius = Math.max(4, Math.round(Math.min(width, height) / 24));
+    const chroma = Math.max(2, Math.floor(radius / 2));
+    items.push(
+      "split=2[rfbgsrc][rffg];" +
+      `[rfbgsrc]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
+      `boxblur=${radius}:2:${chroma}:2,eq=brightness=-0.08[rfbg];` +
+      "[rfbg][rffg]overlay=(W-w)/2:(H-h)/2",
+      "setsar=1"
+    );
+  }
+  if (input.frameCamera) {
+    const { label, x, y, enable } = input.frameCamera;
+    items.push(`null[fcbase];[fcbase][${label}]overlay=${x}:${y}:enable='${enable}':eof_action=pass:format=auto`);
+  }
+  if (input.watermark) {
+    const { label, corner, margin } = input.watermark;
+    const x = corner.endsWith("left") ? String(margin) : `main_w-overlay_w-${margin}`;
+    const y = corner.startsWith("top") ? String(margin) : `main_h-overlay_h-${margin}`;
+    items.push(`null[wmbase];[wmbase][${label}]overlay=${x}:${y}:format=auto`);
+  }
+  if (input.lowerThird && frame) items.push(...createLowerThirdFilters(input.lowerThird, frame[0], frame[1]));
+  if (input.subtitlePath) items.push(`subtitles='${escapeFilterPath(input.subtitlePath)}'`);
+  if (input.fps) items.push(`fps=${input.fps}`);
+  if (input.gif) {
+    items.push(
+      "split[gifa][gifb];[gifa]palettegen=stats_mode=diff[gifpal];" +
+      "[gifb][gifpal]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+    );
+  }
+  return items;
+}
+
+/** Scales the watermark image to its share of the frame width and applies its opacity. */
+export function createWatermarkSourceFilter(
+  inputIndex: number,
+  watermark: Pick<TimelineCompositionWatermark, "opacity" | "size">,
+  frameWidth: number,
+  label: string
+): string {
+  const width = evenDimension(frameWidth * Math.max(4, Math.min(40, watermark.size)) / 100);
+  const alpha = formatFfmpegNumber(Math.max(0.1, Math.min(1, watermark.opacity / 100)));
+  return `[${inputIndex}:v]scale=${width}:-2,format=rgba,colorchannelmixer=aa=${alpha}[${label}]`;
+}
+
+/**
+ * The lower third as the preview draws it: a brand-colour bar, then a dark
+ * box with the name above the role, 3% in from the left and 8% up from the
+ * bottom. Sizes follow the frame height.
+ */
+export function createLowerThirdFilters(
+  lowerThird: TimelineCompositionLowerThird,
+  width: number,
+  height: number
+): string[] {
+  const nameSize = Math.max(12, Math.round(height * 0.044));
+  const roleSize = Math.max(10, Math.round(height * 0.031));
+  const padX = Math.round(height * 0.022);
+  const padY = Math.round(height * 0.014);
+  const bar = Math.max(3, Math.round(height * 0.0075));
+  const gap = Math.round(height * 0.006);
+  const hasRole = lowerThird.role.trim().length > 0;
+  const nameFont = resolveOverlayFont({ weight: 800, fontFamily: lowerThird.fontFamily });
+  const roleFont = resolveOverlayFont({ weight: 400, fontFamily: lowerThird.fontFamily });
+  const measure = (text: string, size: number, filePath: string | null) => {
+    const metrics = filePath ? loadFontMetrics(filePath) : null;
+    return metrics ? measureTextWidth(text, size, metrics) : text.length * size * 0.58;
+  };
+  const textWidth = Math.max(
+    measure(lowerThird.name, nameSize, nameFont.filePath),
+    hasRole ? measure(lowerThird.role, roleSize, roleFont.filePath) : 0
+  );
+  const boxWidth = Math.ceil(textWidth) + padX * 2;
+  const nameLine = Math.round(nameSize * 1.2);
+  const roleLine = Math.round(roleSize * 1.2);
+  const boxHeight = padY * 2 + nameLine + (hasRole ? gap + roleLine : 0);
+  const left = Math.round(width * 0.03);
+  const top = height - Math.round(height * 0.08) - boxHeight;
+  const enable = `enable='between(t,${formatFfmpegNumber(lowerThird.start)},${formatFfmpegNumber(lowerThird.end)})'`;
+  const filters = [
+    `drawbox=x=${left}:y=${top}:w=${bar}:h=${boxHeight}:color=0x${lowerThird.color.slice(1)}@1:t=fill:${enable}`,
+    `drawbox=x=${left + bar}:y=${top}:w=${boxWidth}:h=${boxHeight}:color=0x0a0a0c@0.88:t=fill:${enable}`,
+    `drawtext=text='${escapeDrawtextText(lowerThird.name)}':${nameFont.argument}:fontcolor=0xffffff:` +
+      `fontsize=${nameSize}:x=${left + bar + padX}:y=${top + padY + Math.round((nameLine - nameSize) / 2)}:${enable}`
+  ];
+  if (hasRole) {
+    filters.push(
+      `drawtext=text='${escapeDrawtextText(lowerThird.role)}':${roleFont.argument}:fontcolor=0xd4d4d4:` +
+      `fontsize=${roleSize}:x=${left + bar + padX}:y=${top + padY + nameLine + gap + Math.round((roleLine - roleSize) / 2)}:${enable}`
+    );
+  }
+  return filters;
+}
+
+/**
+ * Hides each area: a copy of the box is cut out, blurred, pixelated or filled,
+ * and laid back over the picture while the area is active. A followed area's
+ * box moves along its keyframes.
+ */
+export function appendRedactionFilters(
+  filters: string[],
+  inputLabel: string,
+  outputLabel: string,
+  redactions: TimelineCompositionRedaction[],
+  frameHeight: number
+): void {
+  let current = inputLabel;
+  redactions.forEach((redaction, index) => {
+    const width = Math.max(2, Math.round(redaction.width / 2) * 2);
+    const height = Math.max(2, Math.round(redaction.height / 2) * 2);
+    const x = createTrackExpression(redaction.track, "x", redaction.x, redaction.start);
+    const y = createTrackExpression(redaction.track, "y", redaction.y, redaction.start);
+    const base = `hide${index}base`;
+    const copy = `hide${index}copy`;
+    const effect = `hide${index}fx`;
+    const next = index === redactions.length - 1 ? outputLabel : `hide${index}out`;
+    const strength = Math.max(1, Math.min(100, redaction.strength));
+    let treatment: string;
+    if (redaction.style === "solid") {
+      treatment = "drawbox=x=0:y=0:w=iw:h=ih:color=black@1:t=fill";
+    } else if (redaction.style === "pixelate") {
+      const block = Math.max(2, Math.round((4 + strength * 0.36) * frameHeight / 1080));
+      treatment = `scale=${Math.max(1, Math.floor(width / block))}:${Math.max(1, Math.floor(height / block))}:flags=area,` +
+        `scale=${width}:${height}:flags=neighbor`;
+    } else {
+      treatment = `gblur=sigma=${formatFfmpegNumber((2 + strength * 0.38) * frameHeight / 1080)}:steps=2`;
+    }
+    filters.push(`[${current}]split=2[${base}][${copy}]`);
+    filters.push(`[${copy}]crop=${width}:${height}:'${x}':'${y}',${treatment}[${effect}]`);
+    filters.push(
+      `[${base}][${effect}]overlay=x='${x}':y='${y}':` +
+      `enable='between(t,${formatFfmpegNumber(redaction.start)},${formatFfmpegNumber(redaction.end)})'[${next}]`
+    );
+    current = next;
+  });
+}
+
+/**
+ * A piecewise-linear expression of `t` through the keyframes, holding the
+ * first value before them and the last after.
+ */
+export function createTrackExpression(
+  track: TimelineCompositionRedaction["track"],
+  axis: "x" | "y",
+  fallback: number,
+  start: number
+): string {
+  const keys = (track ?? []).filter((key) => Number.isFinite(key.time)).slice(0, 160);
+  if (keys.length < 2) return String(Math.round(keys[0]?.[axis] ?? fallback));
+  let expression = String(Math.round(keys[keys.length - 1][axis]));
+  for (let index = keys.length - 2; index >= 0; index -= 1) {
+    const from = keys[index];
+    const to = keys[index + 1];
+    const span = Math.max(1e-3, to.time - from.time);
+    const slope = (to[axis] - from[axis]) / span;
+    const segment = slope === 0
+      ? String(Math.round(from[axis]))
+      : `${formatFfmpegNumber(from[axis])}+${formatFfmpegNumber(slope)}*(t-${formatFfmpegNumber(from.time)})`;
+    expression = `if(lt(t,${formatFfmpegNumber(to.time)}),${segment},${expression})`;
+  }
+  return keys[0].time > start ? `if(lt(t,${formatFfmpegNumber(keys[0].time)}),${Math.round(keys[0][axis])},${expression})` : expression;
+}
+
+/** Space between the watermark and the frame edge: 3% of the width. */
+export function getWatermarkMargin(frameWidth: number): number {
+  return Math.max(4, Math.round(frameWidth * 0.03));
+}
+
+function evenDimension(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+/** Write a PNG still of `videoPath` at `atSeconds`. */
+export async function writeExportThumbnail(
+  videoPath: string,
+  pngPath: string,
+  atSeconds: number
+): Promise<void> {
+  await runProcess(resolveFfmpegPath(), [
+    "-y",
+    "-ss",
+    formatFfmpegNumber(Math.max(0, atSeconds)),
+    "-i",
+    videoPath,
+    "-frames:v",
+    "1",
+    "-update",
+    "1",
+    pngPath
+  ]);
 }
 
 function getResolutionDimensions(resolution: ExportResolution): [number, number] | null {
@@ -858,12 +1607,34 @@ function getResolutionDimensions(resolution: ExportResolution): [number, number]
       return [1920, 1080];
     case "1440p":
       return [2560, 1440];
+    case "2160p":
+      return [3840, 2160];
     case "source":
       return null;
   }
 }
 
-async function createCodecArgs(format: ExportVideoFormat): Promise<string[]> {
+/** x264 / VP9 constant-quality values per quality choice; "balanced" keeps the long-standing defaults. */
+const h264Crf: Record<ExportQuality, string> = { small: "26", balanced: "20", best: "17" };
+const vp9Crf: Record<ExportQuality, string> = { small: "38", balanced: "30", best: "24" };
+/** Hardware H.264 bitrate in Mbit/s for a 1080p30 frame; scaled by pixel count and frame rate. */
+const hardwareMbpsAt1080p: Record<ExportQuality, number> = { small: 4, balanced: 8, best: 14 };
+
+export async function createCodecArgs(
+  format: ExportVideoFormat,
+  quality: ExportQuality = "balanced",
+  frame: [number, number] | null = null,
+  fps = 30
+): Promise<string[]> {
+  if (format === "mp3") {
+    return ["-vn", "-c:a", "libmp3lame", "-b:a", "192k"];
+  }
+
+  if (format === "gif") {
+    // Loop forever, as GIFs in chat apps are expected to.
+    return ["-an", "-loop", "0"];
+  }
+
   if (format === "webm") {
     return [
       "-c:v",
@@ -871,7 +1642,7 @@ async function createCodecArgs(format: ExportVideoFormat): Promise<string[]> {
       "-b:v",
       "0",
       "-crf",
-      "30",
+      vp9Crf[quality],
       "-c:a",
       "libopus",
       "-b:a",
@@ -880,9 +1651,14 @@ async function createCodecArgs(format: ExportVideoFormat): Promise<string[]> {
   }
 
   const hardwareEncoder = await getWorkingH264Encoder();
+  const [width, height] = frame ?? [1920, 1080];
+  const megabits = Math.max(
+    2,
+    Math.round(hardwareMbpsAt1080p[quality] * (width * height) / (1920 * 1080) * (fps > 30 ? 1.5 : 1))
+  );
   const videoArgs = hardwareEncoder
-    ? ["-c:v", hardwareEncoder, "-b:v", "8M"]
-    : ["-c:v", "libx264", "-preset", "medium", "-crf", "20"];
+    ? ["-c:v", hardwareEncoder, "-b:v", `${megabits}M`]
+    : ["-c:v", "libx264", "-preset", "medium", "-crf", h264Crf[quality]];
   return [
     ...videoArgs,
     "-pix_fmt",
@@ -902,6 +1678,8 @@ export function canStreamCopy(job: ExportVideoJob): boolean {
     (job.format === "mp4" || job.format === "mov") &&
     (sourceExtension === ".mp4" || sourceExtension === ".mov") &&
     job.resolution === "source" &&
+    (job.shape ?? "wide") === "wide" &&
+    job.frameRate === undefined &&
     job.trimStart === 0 &&
     job.trimEnd === null &&
     job.audioTracks.length === 0 &&
@@ -1101,4 +1879,59 @@ export function killActiveFfmpegProcesses(): void {
     child.kill("SIGKILL");
   }
   activeProcesses.clear();
+}
+
+/** Noise removal and per-clip levelling, appended to one clip's audio chain. */
+export function createAudioCleanupFilters(treatment: TimelineCompositionAudioTreatment | undefined): string {
+  let chain = "";
+  if (treatment?.denoise) {
+    chain += `,afftdn=nr=${formatFfmpegNumber(treatment.denoise.reduction)}:nf=${formatFfmpegNumber(treatment.denoise.floor)}`;
+  }
+  if (treatment?.level != null) chain += `,loudnorm=I=${formatFfmpegNumber(treatment.level)}:TP=-2:LRA=7,aresample=48000`;
+  return chain;
+}
+
+/**
+ * A volume envelope, in timeline time, that lowers music by `amountDb` over
+ * the speech ranges, easing down just before each and back up after it.
+ * Only ranges near the clip's span go into the expression.
+ */
+export function createDuckFilter(
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  amountDb: number,
+  clipStart: number,
+  clipEnd: number
+): string {
+  const terms = ranges
+    .filter((range) => range.end + duckReleaseSeconds > clipStart && range.start - duckAttackSeconds < clipEnd)
+    .map((range) => {
+      const rise = formatFfmpegNumber(range.start - duckAttackSeconds);
+      const fall = formatFfmpegNumber(range.end + duckReleaseSeconds);
+      return `clip(min((t-${rise})/${formatFfmpegNumber(duckAttackSeconds)},(${fall}-t)/${formatFfmpegNumber(duckReleaseSeconds)}),0,1)`;
+    });
+  if (terms.length === 0) return "";
+  const drop = formatFfmpegNumber(1 - 10 ** (-amountDb / 20));
+  return `,volume='1-${drop}*min(1,${terms.join("+")})':eval=frame`;
+}
+
+/**
+ * A clip's colour, on its scaled picture before the letterbox padding, in the
+ * preview shader's order: contrast and brightness per channel (lutrgb),
+ * saturation and temperature (colorchannelmixer), the LUT, then the vignette.
+ * Ends with a comma, or is empty when there's nothing to do.
+ */
+export function createColorFilters(color: TimelineCompositionColor | undefined): string {
+  if (!color) return "";
+  const { gain, offset, matrix, vignetteAngle } = color.stages;
+  const channel = `clip(val*${formatFfmpegNumber(gain)}+${formatFfmpegNumber(offset * 255)},0,255)`;
+  const names = ["r", "g", "b"];
+  const mixer = matrix.map((value, index) => `${names[Math.floor(index / 3)]}${names[index % 3]}=${formatFfmpegNumber(value)}`).join(":");
+  const filters = [
+    "format=rgb24",
+    `lutrgb=r='${channel}':g='${channel}':b='${channel}'`,
+    `colorchannelmixer=${mixer}`
+  ];
+  if (color.lutPath) filters.push(`lut3d=file='${escapeFilterPath(color.lutPath)}':interp=trilinear`);
+  if (vignetteAngle > 0) filters.push(`vignette=angle=${formatFfmpegNumber(vignetteAngle)}:eval=init:dither=0`);
+  return `${filters.join(",")},`;
 }

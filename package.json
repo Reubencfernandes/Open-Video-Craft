@@ -52,7 +52,8 @@
     "afterPack": "scripts/after-pack.cjs",
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
-      "node_modules/onnxruntime-node/**/*"
+      "node_modules/onnxruntime-node/**/*",
+      "node_modules/uiohook-napi/**/*"
     ],
     "electronUpdaterCompatibility": ">=2.16",
     "directories": {
@@ -78,6 +79,10 @@
       {
         "from": "resources/fonts",
         "to": "fonts"
+      },
+      {
+        "from": "src/renderer/assets/backgrounds",
+        "to": "backgrounds"
       },
       {
         "from": "THIRD_PARTY_NOTICES.md",
@@ -199,6 +204,7 @@
     "react-dom": "^19.2.7",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "uiohook-napi": "^1.5.5",
     "wavesurfer.js": "^7.12.8",
     "zod": "^4.4.3"
   },

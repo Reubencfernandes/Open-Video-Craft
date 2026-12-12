@@ -14,10 +14,17 @@ export function FloatingNotification(props: {
   onDismiss: () => void;
   progress?: number | null;
   primaryAction?: { label: string; onClick: () => void };
+  /** Brief confirmations close themselves, so they show no Done button. */
+  brief?: boolean;
+  /** Work in progress (checking, downloading) shows a spinner and no buttons. */
+  busy?: boolean;
+  dismissLabel?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const isError = props.kind === "error";
-  const StatusIcon = isError ? XCircle : Check;
+  const busy = Boolean(props.busy) && !isError;
+  const showDismiss = !busy && !props.brief;
+  const hasButtons = isError || Boolean(props.primaryAction) || showDismiss;
 
   // A new message must never inherit the previous card's copied state.
   useEffect(() => setCopied(false), [props.message]);
@@ -29,28 +36,34 @@ export function FloatingNotification(props: {
 
   return (
     <section
-      className="notification-surface fixed bottom-4 right-4 z-[70] w-[min(27rem,calc(100vw-2rem))] overflow-hidden rounded-2xl px-6 py-5 text-white shadow-[0_20px_55px_rgb(0_0_0_/_0.58)] backdrop-blur-xl"
+      className="notification-surface fixed bottom-4 right-4 z-[70] w-[min(27rem,calc(100vw-2rem))] overflow-hidden rounded-2xl px-6 py-5 text-white backdrop-blur-xl"
       role={isError ? "alert" : "status"}
       aria-live={isError ? "assertive" : "polite"}
+      data-notification-kind={busy ? "busy" : props.kind}
     >
       <button className="absolute right-3 top-3 z-10 grid size-7 place-items-center rounded-lg text-slate-300 hover:bg-white/[0.07] hover:text-white" type="button" aria-label="Dismiss notification" onClick={props.onDismiss}>
         <X size={16} />
       </button>
 
-      <div className="relative flex items-center gap-5 pr-5">
-        <span className={`grid size-9 shrink-0 place-items-center ${isError ? "rounded-full border-2 border-rose-400 text-rose-300" : "text-emerald-300"}`}>
-          <StatusIcon size={isError ? 19 : 25} strokeWidth={isError ? 2 : 2.75} />
-        </span>
-
-        <div className="min-w-0 flex-1">
-          <h2 className="m-0 text-[0.92rem] font-semibold">{props.title}</h2>
-          <p className="m-0 mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words text-[0.78rem] leading-5 text-slate-300" data-selectable="true">{props.message}</p>
-          {typeof props.progress === "number" ? (
-            <div className="mt-3 grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-3">
-              <span className="h-1.5 overflow-hidden rounded-full bg-white/10"><span className="block h-full rounded-full bg-gradient-to-r from-amber-500 to-emerald-400 transition-[width]" style={{ width: `${Math.max(0, Math.min(100, props.progress))}%` }} /></span>
-              <span className="text-right text-[0.68rem] font-semibold tabular-nums text-slate-300">{Math.round(props.progress)}%</span>
-            </div>
-          ) : null}
+      <div className="relative pr-5">
+        <h2 className="m-0 flex items-center gap-2 text-[0.92rem] font-semibold leading-5">
+          {busy ? (
+            <span aria-hidden="true" className="notification-spinner size-4 shrink-0 rounded-full" />
+          ) : isError ? (
+            <XCircle className="shrink-0 text-rose-300" size={18} strokeWidth={2.2} />
+          ) : (
+            <Check className="shrink-0 text-emerald-300" size={18} strokeWidth={2.75} />
+          )}
+          <span className="min-w-0">{props.title}</span>
+        </h2>
+        <p className="m-0 mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-words text-[0.78rem] leading-5 text-slate-300" data-selectable="true">{props.message}</p>
+        {typeof props.progress === "number" ? (
+          <div className="mt-3 grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-3">
+            <span className="h-1.5 overflow-hidden rounded-full bg-white/10"><span className="block h-full rounded-full bg-gradient-to-r from-amber-500 to-emerald-400 transition-[width]" style={{ width: `${Math.max(0, Math.min(100, props.progress))}%` }} /></span>
+            <span className="text-right text-[0.68rem] font-semibold tabular-nums text-slate-300">{Math.round(props.progress)}%</span>
+          </div>
+        ) : null}
+        {hasButtons ? (
           <div className="mt-4 flex flex-wrap gap-3">
             {isError ? (
               <button className="inline-flex min-h-9 min-w-28 items-center justify-center gap-2 rounded-md bg-white/[0.07] px-4 text-xs font-medium text-white hover:bg-white/[0.12]" type="button" onClick={() => void copyError()}>
@@ -59,11 +72,13 @@ export function FloatingNotification(props: {
               </button>
             ) : null}
             {props.primaryAction ? <button className="min-h-9 min-w-24 rounded-md bg-white/[0.1] px-4 text-xs font-medium text-white hover:bg-white/[0.16]" type="button" onClick={props.primaryAction.onClick}>{props.primaryAction.label}</button> : null}
-            <button className="min-h-9 min-w-24 rounded-md bg-white/[0.06] px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.1]" type="button" onClick={props.onDismiss}>
-              {isError ? "Dismiss" : "Done"}
-            </button>
+            {showDismiss ? (
+              <button className="min-h-9 min-w-24 rounded-md bg-white/[0.06] px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.1]" type="button" onClick={props.onDismiss}>
+                {props.dismissLabel ?? (isError ? "Dismiss" : "Done")}
+              </button>
+            ) : null}
           </div>
-        </div>
+        ) : null}
       </div>
     </section>
   );

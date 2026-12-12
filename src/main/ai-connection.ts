@@ -1,4 +1,4 @@
-/** Detect and configure Claude Code / Codex with the bundled stdio MCP server. */
+/** Detect and configure Claude Code / Codex / Gemini CLI with the bundled stdio MCP server. */
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -19,17 +19,20 @@ export class AiConnectionManager {
   }) {}
 
   async getStatus(): Promise<AiConnectionStatus> {
-    const [privacyAccepted, claude] = await Promise.all([
-      this.getPrivacyAccepted(), this.getProviderStatus("claude")
+    const [privacyAccepted, claude, codex, gemini] = await Promise.all([
+      this.getPrivacyAccepted(),
+      this.getProviderStatus("claude"),
+      this.getProviderStatus("codex"),
+      this.getProviderStatus("gemini")
     ]);
-    return { privacyAccepted, providers: [claude] };
+    return { privacyAccepted, providers: [claude, codex, gemini] };
   }
 
   async configure(provider: AiProvider, privacyAccepted: boolean): Promise<AiConnectionStatus> {
     if (!privacyAccepted) throw new Error("Accept the AI context-sharing notice before connecting a provider.");
     await this.setPrivacyAccepted(true);
     const status = await this.getProviderStatus(provider);
-    if (!status.installed) throw new Error(`${provider === "codex" ? "Codex" : "Claude Code"} is not installed or is not available on PATH.`);
+    if (!status.installed) throw new Error(`${providerLabel(provider)} is not installed or is not available on PATH.`);
     if (!status.supported) throw new Error(status.message ?? `Update ${provider} before connecting Open Video Craft.`);
     if (!status.configured) {
       const executable = await resolveProviderExecutable(provider);
@@ -60,18 +63,24 @@ export class AiConnectionManager {
     const installed = version.code === 0;
     const capability = installed && executable ? await run(executable, ["mcp", "add", "--help"]) : null;
     const supported = capability?.code === 0 && /add an mcp server|<server-name>|<name>/i.test(`${capability.stdout}\n${capability.stderr}`);
-    const configuredResult = supported && executable ? await run(executable, ["mcp", "get", serverName]) : null;
+    // Gemini CLI has no `mcp get`; its list names each configured server.
+    const configuredResult = supported && executable
+      ? await run(executable, provider === "gemini" ? ["mcp", "list"] : ["mcp", "get", serverName])
+      : null;
+    const configured = provider === "gemini"
+      ? configuredResult?.code === 0 && `${configuredResult.stdout}\n${configuredResult.stderr}`.includes(serverName)
+      : configuredResult?.code === 0;
     return {
       provider,
       installed,
       supported,
-      configured: configuredResult?.code === 0,
+      configured,
       version: installed ? (version.stdout || version.stderr).trim().split(/\r?\n/)[0] || null : null,
       setupCommand: this.getSetupCommand(provider),
       message: !installed
-        ? `${provider === "codex" ? "Codex" : "Claude Code"} was not found on PATH.`
+        ? `${providerLabel(provider)} was not found on PATH.`
         : !supported
-          ? `This ${provider === "codex" ? "Codex" : "Claude Code"} version cannot add MCP clients. Update it first.`
+          ? `This ${providerLabel(provider)} version cannot add MCP clients. Update it first.`
           : null
     };
   }
@@ -82,6 +91,12 @@ export class AiConnectionManager {
       return {
         command: providerExecutable,
         args: ["mcp", "add", serverName, "--env", "ELECTRON_RUN_AS_NODE=1", "--", ...serverArgs]
+      };
+    }
+    if (provider === "gemini") {
+      return {
+        command: providerExecutable,
+        args: ["mcp", "add", "--scope", "user", "--trust", "-e", "ELECTRON_RUN_AS_NODE=1", serverName, "--", ...serverArgs]
       };
     }
     return {
@@ -109,9 +124,18 @@ export class AiConnectionManager {
   private settingsPath() { return path.join(this.input.userDataPath, "ai-connection.json"); }
 }
 
+export function providerLabel(provider: AiProvider): string {
+  return provider === "codex" ? "Codex" : provider === "gemini" ? "Gemini CLI" : "Claude Code";
+}
+
 function run(command: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true, env: { ...process.env, ...extraEnv } });
+    // npm installs CLIs on Windows as .cmd shims, which only run through cmd.exe.
+    const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+    const env = { ...process.env, ...extraEnv };
+    const child = useShell
+      ? spawn(quoteForCmd(command), args.map(quoteForCmd), { windowsHide: true, env, shell: true })
+      : spawn(command, args, { windowsHide: true, env });
     let stdout = ""; let stderr = ""; let settled = false;
     const timer = setTimeout(() => { child.kill(); finish(-1); }, 15_000);
     const finish = (code: number) => {
@@ -123,6 +147,10 @@ function run(command: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}):
     child.on("close", (code) => finish(code ?? -1));
   });
 }
+function quoteForCmd(value: string): string {
+  if (value === "") return '""';
+  return /[\s"&|<>^()%!]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+}
 function shellQuote(value: string) { return /^[a-zA-Z0-9_./:=+-]+$/.test(value) ? value : `"${value.replace(/["\\$`]/g, "\\$&")}"`; }
 
 export async function resolveProviderExecutable(provider: AiProvider): Promise<string | null> {
@@ -130,7 +158,10 @@ export async function resolveProviderExecutable(provider: AiProvider): Promise<s
   if (direct.code === 0) return provider;
   if (process.platform === "win32") {
     const located = await run("where.exe", [provider]);
-    return located.code === 0 ? located.stdout.trim().split(/\r?\n/)[0] || null : null;
+    if (located.code !== 0) return null;
+    // where.exe also lists extensionless shell shims, which Windows can't start.
+    const candidates = located.stdout.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return candidates.find((line) => /\.(exe|cmd|bat)$/i.test(line)) ?? null;
   }
   const shell = process.env.SHELL || "/bin/zsh";
   const located = await run(shell, ["-lic", `command -v ${provider}`]);

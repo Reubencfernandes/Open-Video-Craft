@@ -30,7 +30,8 @@ describe("assertProviderKeyId", () => {
   it("accepts supported cloud credentials and rejects everything else", () => {
     expect(() => assertProviderKeyId("gemini")).not.toThrow();
     expect(() => assertProviderKeyId("cohere")).not.toThrow();
-    expect(() => assertProviderKeyId("openai")).toThrow();
+    expect(() => assertProviderKeyId("openai")).not.toThrow();
+    expect(() => assertProviderKeyId("anthropic")).toThrow();
     expect(() => assertProviderKeyId(null)).toThrow();
   });
 });

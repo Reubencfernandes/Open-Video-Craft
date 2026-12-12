@@ -4,6 +4,10 @@
  */
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
+  AssistantEngine,
+  AssistantEngineStatus,
+  AssistantRestoreRequest,
+  AssistantSendRequest,
   AiConnectionStatus,
   AiProvider,
   AppInfo,
@@ -11,6 +15,7 @@ import type {
   CreateProjectRequest,
   DesktopPermissionKind,
   DesktopPermissionStatus,
+  ExportSaveTarget,
   ExportVideoRequest,
   ExportVideoResult,
   ExportProgress,
@@ -45,6 +50,18 @@ import type {
   UndoAgentEditRequest,
   WriteChunkRequest
 } from "../shared/types";
+import type { BrandKitFileKind, BrandKitPatch, BrandKitView } from "../shared/brand-kit";
+import type { ColorLut, MusicDucking, PointerRecording, Redaction, RedactionKeyframe, VoiceCleanup } from "../shared/editor-domain";
+
+type AudioCleanupRequest = {
+  projectId: string;
+  timelineSegments: unknown[];
+  audioLevels: Record<string, { volume: number; muted: boolean }>;
+  masterVolume: number;
+  backgroundAudioIds: string[];
+  voiceCleanup: VoiceCleanup | null;
+  musicDucking: MusicDucking | null;
+};
 
 function subscribe<Payload>(channel: string) {
   return (callback: (payload: Payload) => void): (() => void) => {
@@ -103,6 +120,21 @@ const api = {
     getHistory: (projectId: string): Promise<GeminiChatMessage[]> =>
       ipcRenderer.invoke("claude:chat-history", projectId),
     onUpdate: subscribe<GeminiChatUpdateEvent>("claude:chat-update")
+  },
+  assistant: {
+    getEngineStatuses: (): Promise<AssistantEngineStatus[]> =>
+      ipcRenderer.invoke("assistant:engine-statuses"),
+    send: (request: AssistantSendRequest): Promise<GeminiChatMessage[]> =>
+      ipcRenderer.invoke("assistant:chat-send", request),
+    cancel: (engine: AssistantEngine, projectId: string): Promise<boolean> =>
+      ipcRenderer.invoke("assistant:chat-cancel", { engine, projectId }),
+    reset: (engine: AssistantEngine, projectId: string): Promise<boolean> =>
+      ipcRenderer.invoke("assistant:chat-reset", { engine, projectId }),
+    getHistory: (engine: AssistantEngine, projectId: string): Promise<GeminiChatMessage[]> =>
+      ipcRenderer.invoke("assistant:chat-history", { engine, projectId }),
+    restore: (request: AssistantRestoreRequest): Promise<GeminiChatMessage[]> =>
+      ipcRenderer.invoke("assistant:chat-restore", request),
+    onUpdate: subscribe<GeminiChatUpdateEvent & { engine: AssistantEngine }>("assistant:chat-update")
   },
   gemini: {
     send: (request: GeminiChatSendRequest): Promise<GeminiChatMessage[]> =>
@@ -172,7 +204,12 @@ const api = {
     stop: (request: StopRecordingRequest): Promise<ProjectView> =>
       ipcRenderer.invoke("recording:stop", request),
     fail: (request: FailRecordingRequest): Promise<ProjectView> =>
-      ipcRenderer.invoke("recording:fail", request)
+      ipcRenderer.invoke("recording:fail", request),
+    /** Starts, pauses or resumes recording the pointer beside the screen. */
+    pointer: (request: { projectId: string; action: "start" | "pause" | "resume"; captureShortcuts?: boolean }): Promise<boolean> =>
+      ipcRenderer.invoke("recording:pointer", request),
+    /** Whether clicks and key combos can be recorded (the optional input helper is installed). */
+    inputCaptureSupport: (): Promise<boolean> => ipcRenderer.invoke("recording:input-capture-support")
   },
   ffmpeg: {
     prepareAudio: (projectId: string): Promise<ProjectView> =>
@@ -187,12 +224,28 @@ const api = {
     showCurrent: (): Promise<boolean> => ipcRenderer.invoke("windows:show-current"),
     setRecorderCompact: (compact: boolean): Promise<boolean> =>
       ipcRenderer.invoke("windows:set-recorder-compact", compact),
+    /** Opens or closes the floating speaker notes; resolves to whether they are open. */
+    setSpeakerNotes: (open: boolean): Promise<boolean> =>
+      ipcRenderer.invoke("windows:set-speaker-notes", open),
+    /** Fires when the notes window is closed from its own close button. */
+    onSpeakerNotesClosed: subscribe<void>("speaker-notes:closed"),
     openEditor: (projectId?: string | null): Promise<boolean> =>
       ipcRenderer.invoke("windows:open-editor", projectId),
     openMain: (): Promise<boolean> => ipcRenderer.invoke("windows:open-main")
   },
+  brandKit: {
+    get: (): Promise<BrandKitView> => ipcRenderer.invoke("brand-kit:get"),
+    update: (patch: BrandKitPatch): Promise<BrandKitView> => ipcRenderer.invoke("brand-kit:update", patch),
+    chooseFile: (kind: BrandKitFileKind): Promise<BrandKitView | null> => ipcRenderer.invoke("brand-kit:choose-file", kind),
+    clearFile: (kind: BrandKitFileKind): Promise<BrandKitView> => ipcRenderer.invoke("brand-kit:clear-file", kind),
+    importFiles: (kinds: BrandKitFileKind[]): Promise<Partial<Record<BrandKitFileKind, ImportedMediaFile>>> =>
+      ipcRenderer.invoke("brand-kit:import", kinds)
+  },
   editor: {
     importMedia: (): Promise<ImportedMediaFile[]> => ipcRenderer.invoke("editor:import-media"),
+    /** The pointer, clicks and shortcuts recorded with the project's screen, or null. */
+    getPointerRecording: (projectId: string): Promise<PointerRecording | null> =>
+      ipcRenderer.invoke("editor:get-pointer-recording", projectId),
     importMediaPaths: (filePaths: string[]): Promise<ImportedMediaFile[]> => {
       const grantedPaths = filePaths.filter((filePath) => {
         const granted = grantedDroppedMediaPaths.has(filePath);
@@ -232,6 +285,43 @@ const api = {
       ipcRenderer.invoke("editor:export-video", request),
     cancelExport: (jobId: string): Promise<boolean> =>
       ipcRenderer.invoke("editor:cancel-export", jobId),
+    getDefaultExportTarget: (name: string): Promise<ExportSaveTarget> =>
+      ipcRenderer.invoke("editor:export-default-target", name),
+    chooseExportTarget: (request: {
+      name: string;
+      format: ExportVideoRequest["format"];
+      directory?: string;
+    }): Promise<ExportSaveTarget | null> => ipcRenderer.invoke("editor:choose-export-target", request),
+    trackRedaction: (request: { projectId: string; timelineSegments: unknown[]; redactions: Redaction[] }): Promise<RedactionKeyframe[]> =>
+      ipcRenderer.invoke("editor:track-redaction", request),
+    checkRedactions: (request: { projectId: string; timelineSegments: unknown[]; redactions: Redaction[] }): Promise<Array<{
+      redactionId: string;
+      edge: "before" | "after";
+      at: number;
+      seconds: number;
+    }>> => ipcRenderer.invoke("editor:check-redactions", request),
+    /** Copies a chosen .cube file into the project; null when cancelled. */
+    importLut: (projectId: string): Promise<ColorLut | null> => ipcRenderer.invoke("editor:import-lut", projectId),
+    readLut: (request: { projectId: string; relativePath: string }): Promise<string> => ipcRenderer.invoke("editor:read-lut", request),
+    /** Voice loudness in LUFS as it plays now; null when there's no voice. */
+    measureVoiceLoudness: (request: AudioCleanupRequest): Promise<number | null> =>
+      ipcRenderer.invoke("editor:measure-voice-loudness", request),
+    /** A few seconds from `time`, as it is and cleaned up, as MP3 bytes. */
+    previewAudioCleanup: (request: AudioCleanupRequest & { time: number }): Promise<{
+      start: number;
+      end: number;
+      before: Uint8Array;
+      after: Uint8Array;
+    }> => ipcRenderer.invoke("editor:preview-audio-cleanup", request),
+    findAudibleRanges: (request: {
+      projectId: string;
+      timelineSegments: unknown[];
+      audioLevels: Record<string, { volume: number; muted: boolean }>;
+      backgroundAudioIds: string[];
+    }): Promise<{ duration: number; audible: Array<{ start: number; end: number }> }> =>
+      ipcRenderer.invoke("editor:find-audible-ranges", request),
+    revealExport: (filePath: string): Promise<boolean> =>
+      ipcRenderer.invoke("editor:reveal-export", filePath),
     onExportProgress: (callback: (progress: ExportProgress) => void): (() => void) => {
       const listener = (_event: unknown, progress: ExportProgress) => callback(progress);
       ipcRenderer.on("editor:export-progress", listener);

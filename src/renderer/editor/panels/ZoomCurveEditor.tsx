@@ -226,7 +226,7 @@ function CurveCanvas(props: {
         <CurveHandle x={x2} y={y2} />
         {props.progress > 0 && props.progress < 1 ? (
           <span
-            className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_6px_rgb(167_139_250_/_0.8)]"
+            className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
             style={{ left: `${props.progress * 100}%`, top: `${(1 - eased) * 100}%` }}
           />
         ) : null}
@@ -238,7 +238,7 @@ function CurveCanvas(props: {
 function CurveHandle(props: { x: number; y: number }) {
   return (
     <span
-      className="absolute size-3.5 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-full border-2 border-violet-300 bg-white shadow-[0_1px_6px_rgb(0_0_0_/_0.45)]"
+      className="absolute size-3.5 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-full border-2 border-violet-300 bg-white"
       style={{ left: `${props.x * 100}%`, top: `${(1 - props.y) * 100}%` }}
     />
   );

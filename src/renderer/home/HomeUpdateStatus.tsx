@@ -37,7 +37,7 @@ export function HomeUpdateStatus(props: {
   if (state === "error") {
     return (
       <div
-        className="mb-3 flex min-w-0 items-start gap-2 rounded-xl bg-rose-400/10 p-3 text-xs text-rose-100"
+        className="mb-1 flex min-w-0 items-start gap-2 rounded-xl bg-rose-400/10 p-3 text-xs text-rose-100"
         role="status"
         aria-live="polite"
         title={status.message}
@@ -51,7 +51,7 @@ export function HomeUpdateStatus(props: {
   if (showRestart) {
     return (
       <div
-        className="home-update-restart-stage mb-3 min-w-0"
+        className="home-update-restart-stage mb-1 min-w-0"
         role="status"
         aria-live="polite"
         title={status.message}
@@ -74,7 +74,7 @@ export function HomeUpdateStatus(props: {
 
   return (
     <div
-      className={`home-update-download-card mb-3 grid min-w-0 gap-3 overflow-hidden rounded-2xl bg-black p-3.5 text-white shadow-[0_12px_30px_rgb(0_0_0_/_0.32)] ${
+      className={`home-update-download-card mb-1 grid min-w-0 gap-3 overflow-hidden rounded-2xl bg-white/[0.035] p-3.5 text-white shadow-[inset_0_0_0_1px_rgb(255_255_255_/_0.06)] ${
         downloadExiting ? "home-update-download-card-exit" : ""
       }`}
       role="status"
@@ -94,7 +94,7 @@ export function HomeUpdateStatus(props: {
           {Math.round(progress)}% complete
         </span>
         <span
-          className="home-update-progress-track relative block h-3 min-w-0 overflow-hidden rounded-full bg-[#56565a]"
+          className="home-update-progress-track relative block h-1.5 min-w-0 overflow-hidden rounded-full bg-white/10"
           role="progressbar"
           aria-label="Update download progress"
           aria-valuemin={0}

@@ -4,6 +4,12 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import type { SubtitleActivityRange } from "../../shared/subtitle-activity";
 import { getAudioLaneLevelKey, getEffectiveAudioLevel } from "../../shared/editor-domain";
 import { getOrderedZoomTimingItems } from "../zoom-timing";
+import { TimelineHideLane } from "./TimelineHideLane";
+import { TimelineShapeClips } from "./TimelineShapeClips";
+import type { TimelineShapeClipsProps } from "./TimelineShapeClips";
+import type { TimelineHideLaneProps } from "./TimelineHideLane";
+import { TimelineFramingLane, type TimelineFramingLaneProps } from "./TimelineFramingLane";
+import { TimelineKeyframeLane, type TimelineKeyframeLaneProps } from "./TimelineKeyframeLane";
 import { SpeedIcon } from "./SpeedIcon";
 import {
   TimelineClip,
@@ -91,6 +97,11 @@ type TimelineTracksProps = {
   ) => void;
   onInteractionPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
   onInteractionPointerUp: (event: ReactPointerEvent<HTMLElement>) => void;
+  /** Last row, shown once there are hidden areas; not part of the marquee. */
+  hideLane?: TimelineHideLaneProps;
+  framingLane?: TimelineFramingLaneProps | null;
+  keyframeLanes?: TimelineKeyframeLaneProps[];
+  shapeClips?: TimelineShapeClipsProps;
 };
 
 export function TimelineTracks(props: TimelineTracksProps) {
@@ -324,7 +335,7 @@ export function TimelineTracks(props: TimelineTracksProps) {
         ))}
       </TimelineTrack>
 
-      <TimelineTrack laneId="text" label="Text" icon={<Type size={14} />}>
+      <TimelineTrack laneId="text" label="Text & shapes" icon={<Type size={14} />}>
         {props.textOverlays.map((overlay) => (
           <TimelineTextClip
             key={overlay.id}
@@ -353,8 +364,18 @@ export function TimelineTracks(props: TimelineTracksProps) {
             onDragPointerDown={props.onTextOverlayDragPointerDown}
           />
         ))}
+        {props.shapeClips ? <TimelineShapeClips {...props.shapeClips} renderDuration={props.renderDuration} /> : null}
       </TimelineTrack>
 
+      {props.hideLane && props.hideLane.redactions.length > 0 ? (
+        <TimelineHideLane {...props.hideLane} renderDuration={props.renderDuration} />
+      ) : null}
+      {props.framingLane && props.framingLane.points.length > 0 ? (
+        <TimelineFramingLane {...props.framingLane} renderDuration={props.renderDuration} />
+      ) : null}
+      {(props.keyframeLanes ?? []).map((lane) => (
+        <TimelineKeyframeLane {...lane} renderDuration={props.renderDuration} key={lane.target} />
+      ))}
     </div>
   );
 }
@@ -400,7 +421,7 @@ function TimelineRangeOverlay(props: {
     >
       <div className="relative col-start-2 h-full">
         <div
-          className="absolute inset-y-0 overflow-visible rounded-lg border border-pink-200/90 bg-pink-400/[0.16] shadow-none"
+          className="absolute inset-y-0 overflow-visible rounded-lg border border-[#fbcfcf]/90 bg-[#f47272]/[0.16] shadow-none"
           data-timeline-range-selection
           data-timeline-range-lanes={props.selection.laneIds.join(",")}
           data-timeline-range-dragging={props.selection.dragging ? "true" : "false"}
@@ -411,7 +432,7 @@ function TimelineRangeOverlay(props: {
         >
           {props.selectedCount > 0 ? (
             <span
-              className="absolute left-2 top-2 whitespace-nowrap rounded-md bg-pink-100/95 px-2 py-1 text-[0.58rem] font-bold text-pink-950 shadow-sm"
+              className="absolute left-2 top-2 whitespace-nowrap rounded-md bg-[#fce7e7]/95 px-2 py-1 text-[0.58rem] font-bold text-[#500707]"
               data-timeline-range-count
             >
               {props.selectedCount}{" "}

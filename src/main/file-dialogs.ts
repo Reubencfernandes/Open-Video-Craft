@@ -184,13 +184,16 @@ export async function chooseExportPath(
   input: {
     format: ExportVideoRequest["format"];
     name: string;
+    /** Folder the dialog opens in; the OS picks one when omitted. */
+    directory?: string;
   },
   onBookmark?: SecurityScopedBookmarkHandler
 ): Promise<string | null> {
   const extension = input.format;
+  const options = createExportDialogOptions(input.name, extension, input.directory);
   const result = parentWindow
-    ? await dialog.showSaveDialog(parentWindow, createExportDialogOptions(input.name, extension))
-    : await dialog.showSaveDialog(createExportDialogOptions(input.name, extension));
+    ? await dialog.showSaveDialog(parentWindow, options)
+    : await dialog.showSaveDialog(options);
 
   if (result.canceled || !result.filePath) {
     return null;
@@ -247,15 +250,18 @@ async function confirmOverwrite(
 
 function createExportDialogOptions(
   name: string,
-  extension: ExportVideoRequest["format"]
+  extension: ExportVideoRequest["format"],
+  directory?: string
 ): Electron.SaveDialogOptions {
+  const fileName = `${slugForFileName(name)}.${extension}`;
+  const audio = extension === "mp3";
   return {
-    title: "Export video",
-    defaultPath: `${slugForFileName(name)}.${extension}`,
+    title: audio ? "Export audio" : "Export video",
+    defaultPath: directory ? path.join(directory, fileName) : fileName,
     securityScopedBookmarks: process.mas === true,
     filters: [
-      { name: extension.toUpperCase(), extensions: [extension] },
-      { name: "Video", extensions: ["mp4", "webm", "mov"] }
+      { name: audio ? "MP3 audio" : extension.toUpperCase(), extensions: [extension] },
+      ...(audio || extension === "gif" ? [] : [{ name: "Video", extensions: ["mp4", "webm", "mov"] }])
     ]
   };
 }
